@@ -19,7 +19,7 @@ func runVectors() throws {
         let device = initial["device"] as! String
         clock = 0; blockedUntil = 0; paused = false; running = true
         cancelClicks(); clearGate(); testEvents = []; returns = []
-        simFocus = 1; simPoint = .zero; simBusy = initial["physicalAlt"] as? Bool ?? false
+        simFocus = 1; simPoint = .zero; simSelection = 0; simMarked = 0; simBusy = initial["physicalAlt"] as? Bool ?? false
         simEditable = permits("AXTextField", initial["password"] as? Bool == true ? "AXSecureTextField" : "", true, initial["editable"] as! Bool)
         doubleEnabled = initial["doubleEnabled"] as! Bool
         var clicks = 0, released: Double?

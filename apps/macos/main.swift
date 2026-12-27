@@ -3,6 +3,9 @@ import IOKit.hid
 import Darwin
 import Carbon
 import ServiceManagement
+import OSLog
+
+let log=Logger(subsystem:"local.voicebutton.mac",category:"app")
 
 // IOHID drives speech independently of the optional Quartz gate.
 let testing = CommandLine.arguments.contains("--check")
@@ -52,7 +55,15 @@ struct Focus {
 }
 struct Click {let focus:Focus;let point:CGPoint;let device:UInt32;let time:Double}
 var first:Click?,press:Click?,blockedUntil=0.0
-var simFocus:pid_t=1,simPoint=CGPoint.zero,simEditable=true,simBusy=false,returns:[Int64]=[]
+var simFocus:pid_t=1,simPoint=CGPoint.zero,simEditable=true,simBusy=false,simSelection=0,simMarked=0,returns:[Int64]=[]
+let excludedBundles:Set<String>=[
+    "com.apple.Terminal","com.googlecode.iterm2","com.mitchellh.ghostty","dev.warp.Warp-Stable",
+    "net.kovidgoyal.kitty","org.alacritty","com.github.wez.wezterm","co.zeit.hyper","org.tabby",
+    "com.kingtoolbox.WindTerm","com.1password.1password","com.agilebits.onepassword7",
+    "com.bitwarden.desktop","org.keepassxc.keepassxc","com.microsoft.rdc.macos",
+    "com.carriez.flutter_hbb","tv.parsec.www","com.edovia.screens.mac"
+]
+func isExcludedBundle(_ id:String)->Bool {excludedBundles.contains(id)}
 func attr(_ node:AXUIElement,_ name:String)->CFTypeRef? {
     var value:CFTypeRef?
     guard AXUIElementCopyAttributeValue(node,name as CFString,&value) == .success else {return nil}
@@ -62,11 +73,22 @@ func asNode(_ value:CFTypeRef?)->AXUIElement? {
     guard let value=value, CFGetTypeID(value)==AXUIElementGetTypeID() else {return nil}
     return (value as! AXUIElement)
 }
+func rangeLength(_ el:AXUIElement,_ key:String)->Int? {
+    guard let v=attr(el,key),CFGetTypeID(v)==AXValueGetTypeID() else{return nil}
+    var r=CFRange(location:0,length:0)
+    guard AXValueGetValue(v as! AXValue,.cfRange,&r) else{return nil}
+    return max(0,r.length)
+}
+func permitsReturn(_ selectedLen:Int?,_ markedLen:Int?)->Bool {
+    if let s=selectedLen,s>0 {return false}
+    if let m=markedLen,m>0 {return false}
+    return true
+}
 func currentFocus()->Focus? {
     if testing {return simFocus>0 ? Focus(pid:simFocus,node:nil) : nil}
     guard capture==nil,!IsSecureEventInputEnabled(),let app=NSWorkspace.shared.frontmostApplication,
           app.processIdentifier != getpid(),let id=app.bundleIdentifier,
-          !["com.apple.Terminal","com.googlecode.iterm2","com.mitchellh.ghostty","dev.warp.Warp-Stable","net.kovidgoyal.kitty","org.alacritty"].contains(id) else {return nil}
+          !isExcludedBundle(id) else {return nil}
     let ax=AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetMessagingTimeout(ax,0.05)
     guard let target=asNode(attr(ax,"AXFocusedUIElement")) else {return nil}
@@ -224,8 +246,18 @@ func clickDown(_ device:UInt32){
     guard doubleEnabled,began>=blockedUntil,let focus=currentFocus() else {first=nil;return}
     press=Click(focus:focus,point:pointer(),device:device,time:began)
 }
+func returnAllowed(_ target:Focus)->Bool {
+    guard editable(target) else {return false}
+    if testing {return permitsReturn(simSelection,simMarked)}
+    guard let el=target.node else {return false}
+    let marked=rangeLength(el,"AXMarkedTextRange")
+    if let m=marked,m>0 {lastStatus="未发送：输入法组字中";return false}
+    let selected=rangeLength(el,"AXSelectedTextRange")
+    if let s=selected,s>0 {lastStatus="未发送：存在选中文字";return false}
+    return permitsReturn(selected,marked)
+}
 func emitReturn(_ focus:Focus,_ token:Int,_ time:Double){
-    guard running,!paused,doubleEnabled,generation==token,owner==nil,!active,capture==nil,!busy(),focus.same(currentFocus()),editable(focus) else {return}
+    guard running,!paused,doubleEnabled,generation==token,owner==nil,!active,capture==nil,!busy(),focus.same(currentFocus()),returnAllowed(focus) else {return}
     guard let down=CGEvent(keyboardEventSource:nil,virtualKey:36,keyDown:true),let up=CGEvent(keyboardEventSource:nil,virtualKey:36,keyDown:false) else {return}
     down.flags=[];up.flags=[]
     guard focus.same(currentFocus()),!busy(),now()-time<0.5 else {return}
@@ -259,26 +291,29 @@ func isFinderArea()->Bool {
     let ax=AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetMessagingTimeout(ax,0.2)
     var focus:CFTypeRef?,role:CFTypeRef?
-    guard AXUIElementCopyAttributeValue(ax,kAXFocusedUIElementAttribute as CFString,&focus) == .success,let obj=focus,CFGetTypeID(obj)==AXUIElementGetTypeID(),AXUIElementCopyAttributeValue(obj as! AXUIElement,kAXRoleAttribute as CFString,&role) == .success,let value=role as? String else {print("访达焦点未知，沿用原快捷键");return false}
-    print("访达焦点：",value)
+    guard AXUIElementCopyAttributeValue(ax,kAXFocusedUIElementAttribute as CFString,&focus) == .success,let obj=focus,CFGetTypeID(obj)==AXUIElementGetTypeID(),AXUIElementCopyAttributeValue(obj as! AXUIElement,kAXRoleAttribute as CFString,&role) == .success,let value=role as? String else {log.debug("访达焦点未知，沿用原快捷键");return false}
+    log.debug("访达焦点：\(value,privacy:.public)")
     return shouldCapture(app.bundleIdentifier,value)
 }
 func safeToWrite(_ initial:Int,_ current:Int)->Bool { initial==current }
 func ready(_ nonempty:Bool,_ marked:Bool,_ silence:Double,_ elapsed:Double)->Bool {nonempty && !marked && silence>=0.65 && elapsed>=0.85}
 final class VoicePanel:NSPanel {override var canBecomeKey:Bool {true}}
 final class VoiceText:NSTextView {
-    override func cancelOperation(_ sender:Any?) {dismissCapture()}
+    override func cancelOperation(_ sender:Any?) {dismissCapture(restore:true)}
 }
-var capture:VoicePanel?, editor:VoiceText?, info:NSTextField?, lastEdit=0.0, waiting=false
+var capture:VoicePanel?, editor:VoiceText?, info:NSTextField?, captureOrigin:NSRunningApplication?, lastEdit=0.0, waiting=false
 var noteToken:NSObjectProtocol?,resignToken:NSObjectProtocol?
-func clearPanel(){
+func clearPanel(restore:Bool=false){
     if let t=noteToken {NotificationCenter.default.removeObserver(t)}
     if let t=resignToken {NotificationCenter.default.removeObserver(t)}
     noteToken=nil;resignToken=nil;waiting=false
+    let origin=captureOrigin;captureOrigin=nil
     editor?.string="";capture?.orderOut(nil);capture=nil;editor=nil;info=nil
+    if restore,let app=origin,!app.isTerminated {app.activate(options:[])}
 }
-func dismissCapture(){clearPanel();stop("取消访达转写")}
+func dismissCapture(restore:Bool=false){clearPanel(restore:restore);stop("取消访达转写")}
 func showPanel(){
+    captureOrigin=NSWorkspace.shared.frontmostApplication
     let panel=VoicePanel(contentRect:NSRect(x:0,y:0,width:450,height:118),styleMask:[.titled,.nonactivatingPanel,.fullSizeContentView],backing:.buffered,defer:false)
     panel.titleVisibility = .hidden;panel.titlebarAppearsTransparent=true;panel.isReleasedWhenClosed=false
     panel.level = .floating;panel.hidesOnDeactivate=false;panel.becomesKeyOnlyIfNeeded=false
@@ -295,7 +330,7 @@ func showPanel(){
     noteToken=NotificationCenter.default.addObserver(forName:NSText.didChangeNotification,object:text,queue:.main){_ in lastEdit=now()}
     panel.makeKeyAndOrderFront(nil);panel.makeFirstResponder(text)
     resignToken=NotificationCenter.default.addObserver(forName:NSWindow.didResignKeyNotification,object:panel,queue:.main){_ in
-        DispatchQueue.main.async {if let p=capture,!p.isKeyWindow {dismissCapture()}}
+        DispatchQueue.main.async {if let p=capture,!p.isKeyWindow {dismissCapture(restore:false)}}
     }
 }
 func settle(_ token:Int,_ released:Double){
@@ -306,19 +341,31 @@ func settle(_ token:Int,_ released:Double){
     if ready(nonempty,text.hasMarkedText(),now()-lastEdit,elapsed) {
         waiting=false
         let board=NSPasteboard.general
-        guard safeToWrite(before,board.changeCount) else {info?.stringValue="剪贴板已变化，未覆盖。可按 ⌘A、⌘C 复制，Esc 关闭";print("剪贴板已变更，保留听写框");return}
+        guard safeToWrite(before,board.changeCount) else {info?.stringValue="剪贴板已变化，未覆盖。可按 ⌘A、⌘C 复制，Esc 关闭";log.info("剪贴板已变更，保留听写框");return}
         let value=text.string
         board.clearContents()
-        if board.setString(value,forType:.string) {lastStatus="访达转写已复制";clearPanel()}
+        if board.setString(value,forType:.string) {lastStatus="访达转写已复制";clearPanel(restore:true)}
         else {info?.stringValue="自动复制失败，可按 ⌘A、⌘C 复制，Esc 关闭"}
         return
     }
     if elapsed>8 {
         waiting=false
         if nonempty || text.hasMarkedText(){info?.stringValue="未确认转写结束，请手动复制，Esc 关闭"}
-        else {lastStatus="访达未收到文字，剪贴板未改动";clearPanel()};return
+        else {lastStatus="访达未收到文字，剪贴板未改动";clearPanel(restore:true)};return
     }
     DispatchQueue.main.asyncAfter(deadline:.now()+0.1){settle(token,released)}
+}
+func waitPanelFocus(_ token:Int,_ deadline:Double){
+    guard token==generation,owner != nil,capture != nil else{return}
+    if capture?.isKeyWindow == true && capture?.firstResponder === editor {beginKey(token);return}
+    if now()<deadline {
+        capture?.makeKeyAndOrderFront(nil)
+        if let text=editor {capture?.makeFirstResponder(text)}
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.04){waitPanelFocus(token,deadline)}
+        return
+    }
+    log.info("访达听写框未获得焦点，沿用原快捷键")
+    clearPanel(restore:false);beginKey(token)
 }
 func beginKey(_ token:Int){
     guard token==generation,owner != nil,!active else{return}
@@ -338,11 +385,9 @@ func start(_ token:Int) {
         before=NSPasteboard.general.changeCount
         if finderEnabled && isFinderArea(){
             showPanel()
-            DispatchQueue.main.asyncAfter(deadline:.now()+0.08){
-                guard token==generation,owner != nil,capture != nil else{return}
-                if capture?.isKeyWindow != true || capture?.firstResponder !== editor {print("访达听写框未获得焦点，沿用原快捷键");clearPanel()}
-                beginKey(token)
-            };return
+            let deadline=now()+0.40
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.04){waitPanelFocus(token,deadline)}
+            return
         }
     }
     beginKey(token)
@@ -363,13 +408,6 @@ func stop(_ reason:String) {
     if !testing {
         lastStatus=String(format:"已释放%@ · %.1f 秒",usedKey,now()-began)
         if protect && trigger==3 && sawMiddle {lastStatus="已隔离长按中键点击"}
-        if reason.isEmpty {
-            let baseline=before, ticket=generation
-            DispatchQueue.main.asyncAfter(deadline:.now()+2.5){
-                guard generation==ticket else{return}
-                print(NSPasteboard.general.changeCount != baseline ? "剪贴板有更新（未读取内容）" : "截至松开后 2.5 秒，剪贴板未更新。直接输入时属正常。")
-            }
-        }
     }
 }
 func input(_ device:UInt32,_ usage:UInt32,_ down:Bool) {
@@ -425,11 +463,16 @@ if testing {
     input(1,3,true);start(generation);stop("休眠");precondition(testEvents==[true,false,true,false,true,false])
 
     func tap(_ device:UInt32=1){input(device,3,true);clock+=0.065;input(device,3,false);clock+=0.055}
-    func resetCase(){clock+=1;cancelClicks();simFocus=1;simEditable=true;simBusy=false;simPoint = .zero;returns=[]}
+    func resetCase(){clock+=1;cancelClicks();simFocus=1;simEditable=true;simBusy=false;simSelection=0;simMarked=0;simPoint = .zero;returns=[]}
     precondition(permits("AXTextArea","",true,true) && permits("AXTextField","",true,true))
     precondition(!permits("AXTextField","AXSecureTextField",true,true) && !permits("AXButton","",true,true))
     precondition(!permits("AXTextArea","",true,false) && !permits("AXTextArea","",false,true))
+    precondition(permitsReturn(0,0) && permitsReturn(nil,nil) && !permitsReturn(3,0) && !permitsReturn(0,2) && !permitsReturn(1,1))
+    for id in ["com.apple.Terminal","com.github.wez.wezterm","com.1password.1password","com.microsoft.rdc.macos"] {precondition(isExcludedBundle(id))}
+    precondition(!isExcludedBundle("com.apple.TextEdit"))
     resetCase();tap();precondition(returns.isEmpty);tap();precondition(returns==[36,-36]);tap();tap();precondition(returns==[36,-36])
+    resetCase();simSelection=4;tap();tap();precondition(returns.isEmpty)
+    resetCase();simMarked=2;tap();tap();precondition(returns.isEmpty)
     resetCase();tap();clock+=0.55;tap();precondition(returns.isEmpty)
     resetCase();tap();simFocus=2;tap();precondition(returns.isEmpty)
     resetCase();tap();input(1,3,true);simFocus=2;clock+=0.06;input(1,3,false);precondition(returns.isEmpty)
@@ -500,12 +543,23 @@ final class MenuController:NSObject,NSApplicationDelegate,NSMenuDelegate {
     private let still=IconArt.status(-1),stopped=IconArt.status(-2),alertIcon=IconArt.status(-3)
     private let wave=IconArt.frames.indices.map{IconArt.status($0)}
     var observers=[NSObjectProtocol]()
+    var distObservers=[NSObjectProtocol]()
     func applicationDidFinishLaunching(_ notification:Notification){
+        if !locked {locked=lockFD>=0 && flock(lockFD,LOCK_EX|LOCK_NB)==0}
+        if !locked,let bundleId=Bundle.main.bundleIdentifier,
+           let existing=NSRunningApplication.runningApplications(withBundleIdentifier:bundleId).first(where:{$0.processIdentifier != getpid()}){
+            existing.activate(options:[.activateIgnoringOtherApps])
+            let targetURL=existing.bundleURL ?? Bundle.main.bundleURL
+            NSWorkspace.shared.openApplication(at:targetURL,configuration:.init()){_,_ in DispatchQueue.main.async{exit(0)}}
+            DispatchQueue.main.asyncAfter(deadline:.now()+1.0){exit(0)}
+            return
+        }
         status=NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
         menu.autoenablesItems=false;menu.delegate=self;status.menu=menu
         for name in [NSWorkspace.willSleepNotification,NSWorkspace.sessionDidResignActiveNotification,NSWorkspace.screensDidSleepNotification] {
             observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName:name,object:nil,queue:.main){_ in resetInput("休眠或锁屏")})
         }
+        distObservers.append(DistributedNotificationCenter.default().addObserver(forName:Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),object:nil,queue:.main){[weak self] _ in self?.refreshIcon()})
         reconnect();refreshIcon()
         if !running {showAccess()} else if !prefs.bool(forKey:"DidShowVoiceSettingsV2") {
             prefs.set(true,forKey:"DidShowVoiceSettingsV2");DispatchQueue.main.async { [weak self] in if !active && owner==nil {self?.setupVoice()} }
@@ -518,8 +572,10 @@ final class MenuController:NSObject,NSApplicationDelegate,NSMenuDelegate {
         guard let button=status?.button else{return}
         pulse?.invalidate();pulse=nil;frame=0
         let speaking=(active || voiceSettings?.trying == true) && running && !paused
-        button.image = !running ? alertIcon : (paused ? stopped : (speaking ? wave[0] : still))
-        let description="VoiceButton · "+(speaking ? "语音快捷键已按下" : state)
+        let missing=running && !paused && selectedVoiceKey() == nil
+        button.image = (!running || missing) ? alertIcon : (paused ? stopped : (speaking ? wave[0] : still))
+        let statusText=speaking ? "语音快捷键已按下" : (missing ? "当前输入源未配置" : state)
+        let description="VoiceButton · "+statusText
         button.toolTip=description;button.setAccessibilityLabel(description)
         guard speaking,!NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else{return}
         let timer=Timer(timeInterval:0.095,repeats:true){[weak self] timer in
@@ -596,7 +652,13 @@ final class MenuController:NSObject,NSApplicationDelegate,NSMenuDelegate {
         if a.runModal() == .alertSecondButtonReturn {showAccess()}
     }
     @objc func quitApp(){app.terminate(nil)}
-    func applicationWillTerminate(_ notification:Notification){pulse?.invalidate();disconnect()}
+    func applicationWillTerminate(_ notification:Notification){
+        pulse?.invalidate()
+        for t in observers {NSWorkspace.shared.notificationCenter.removeObserver(t)}
+        for t in distObservers {DistributedNotificationCenter.default().removeObserver(t)}
+        observers.removeAll();distObservers.removeAll()
+        disconnect()
+    }
 }
 let delegate=MenuController();app.delegate=delegate
 let signals=[SIGINT,SIGTERM,SIGHUP].map { n -> DispatchSourceSignal in

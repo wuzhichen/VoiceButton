@@ -83,16 +83,22 @@ final class VoiceSettings:NSObject,NSWindowDelegate {
         note.stringValue=info[draft.mode.rawValue]+"\n"+hint;adopt.isEnabled=proposal != nil
         displayChoice();feedback.stringValue="按住测试，等语音条出现再说话，松开后查看上方结果。测试文字关闭即清空，不会自动发送。"
     }
+    func persistDraft(_ chord:Shortcut){
+        guard draft.mode != .follow || !source.isEmpty else{return}
+        draft.assign(chord,source)
+    }
     func displayChoice(){
         keys=([61,58,63,54,55,62,59,60,56] as [VK]).compactMap{Shortcut([$0])}+Shortcut.fkeys.compactMap{Shortcut([$0])}
         if let c=choice,!keys.contains(c){keys.append(c)}
         key.removeAllItems();key.addItem(withTitle:"请选择或录制快捷键");key.addItems(withTitles:keys.map{$0.label});key.selectItem(at:choice.flatMap{keys.firstIndex(of:$0)}.map{$0+1} ?? 0)
-        save.isEnabled=choice != nil && (draft.mode != .follow || !source.isEmpty);trial.isEnabled=save.isEnabled
+        let validChoice=choice != nil && (draft.mode != .follow || !source.isEmpty)
+        trial.isEnabled=validChoice
+        save.isEnabled=validChoice || draft != routing
     }
-    @objc func chosen(){stopRecording();let i=key.indexOfSelectedItem-1;choice=keys.indices.contains(i) ? keys[i] : nil;displayChoice();warn()}
+    @objc func chosen(){stopRecording();let i=key.indexOfSelectedItem-1;choice=keys.indices.contains(i) ? keys[i] : nil;if let c=choice{persistDraft(c)};displayChoice();warn()}
     func warn(){feedback.stringValue="请确保此键仅用于按住说话。若与系统或应用快捷键冲突，可能触发其他操作。按住测试后再保存。"}
-    @objc func useCandidate(){stopRecording();choice=proposal;displayChoice();warn()}
-    @objc func original(){stopRecording();draft.mode = .direct;mode.selectItem(at:0);configureTarget();choice = .original;displayChoice();feedback.stringValue="将恢复所有输入源使用右 Option，点保存才生效。其他工具已保存的方案不会丢失。"}
+    @objc func useCandidate(){stopRecording();choice=proposal;if let c=choice{persistDraft(c)};displayChoice();warn()}
+    @objc func original(){stopRecording();draft.mode = .direct;mode.selectItem(at:0);configureTarget();choice = .original;persistDraft(.original);displayChoice();feedback.stringValue="将恢复所有输入源使用右 Option，点保存才生效。其他工具已保存的方案不会丢失。"}
     @objc func startRecord(){
         if recording {stopRecording();feedback.stringValue="已取消录制。";return}
         guard owner==nil,!active,!trying,!busy(),!IsSecureEventInputEnabled() else {feedback.stringValue="请先结束语音或退出安全输入。";return}
@@ -101,11 +107,15 @@ final class VoiceSettings:NSObject,NSWindowDelegate {
         monitor=NSEvent.addLocalMonitorForEvents(matching:[.flagsChanged,.keyDown,.keyUp]){[weak self] e in
             guard let self=self,self.window.isKeyWindow,self.recording else{return e}
             let code=e.keyCode;let down:Bool
-            if e.type == .flagsChanged {guard Shortcut.mods[code] != nil else{return nil};down = !self.state.captured.contains(code)}
+            if e.type == .flagsChanged {
+                let rawFlags=e.cgEvent?.flags.rawValue ?? UInt64(e.modifierFlags.rawValue)
+                guard let pressed=RecorderState.modifierDown(code,rawFlags,self.state.held.contains(code)) else{return nil}
+                down=pressed
+            }
             else {if e.type == .keyDown && e.isARepeat {return nil};down=e.type == .keyDown}
             switch self.state.edge(code,down){
             case .waiting:break
-            case .accepted(let chord):self.stopRecording();self.choice=chord;self.displayChoice();self.warn()
+            case .accepted(let chord):self.stopRecording();self.choice=chord;self.persistDraft(chord);self.displayChoice();self.warn()
             case .cancel:self.stopRecording();self.feedback.stringValue="已取消录制。"
             case .invalid:self.stopRecording();self.feedback.stringValue="不支持这个快捷键。请不要使用普通单字、回车、删除或退出类组合键。"
             };return nil
@@ -123,8 +133,12 @@ final class VoiceSettings:NSObject,NSWindowDelegate {
     }
     func endTest(){guard trying else{return};trying=false;limit?.invalidate();limit=nil;lease.end();delegate.refreshIcon();feedback.stringValue="测试键已释放。若文字正确出现，请点击保存。否则请核对工具的按住说话设置。"}
     @objc func commit(){
-        guard !recording,!trying,let c=choice,draft.mode != .follow || !source.isEmpty else{return}
-        resetInput("保存快捷键");draft.assign(c,source);routing=draft;draft.save();lastStatus="已保存 · "+c.label;window.close()
+        guard !recording,!trying else{return}
+        if let c=choice,draft.mode != .follow || !source.isEmpty {draft.assign(c,source)}
+        guard draft != routing || (choice != nil && (draft.mode != .follow || !source.isEmpty)) else{return}
+        resetInput("保存快捷键");routing=draft;draft.save()
+        let savedLabel=choice?.label ?? selectedVoiceKey()?.label ?? routing.mode.title
+        lastStatus="已保存 · "+savedLabel;delegate.refreshIcon();window.close()
     }
     @objc func cancel(){window.close()}
     func windowDidResignKey(_ notification:Notification){if recording {stopRecording();feedback.stringValue="窗口已失去焦点，录制取消。"}}

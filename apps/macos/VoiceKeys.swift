@@ -76,7 +76,7 @@ final class KeyLease {
 enum Mapping:Int,Codable,CaseIterable {case direct,follow,fixed
     var title:String { ["纯快捷键","自动跟随输入法","固定语音工具"][rawValue] }
 }
-struct Routing:Codable {
+struct Routing:Codable,Equatable {
     var mode:Mapping = .direct
     var fixed="微信输入法"
     var saved:[String:[VK]]=["direct":[61]]
