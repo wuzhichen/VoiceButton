@@ -65,11 +65,31 @@ for(const [component,view] of [[diag,ui.layout.diagnostics],[capture,target.layo
   includes(component,'Look.Form(this,'+view.width+','+view.height+',');
   if(view.editor)includes(component,view.editor.join(','));
 }
-for(const [name,value] of Object.entries(ui.palette)){
-  if(name==='button'){includes(diag,'Color.White');continue;}
-  const rgb=value.substring(1).match(/../g).map(v=>parseInt(v,16));
-  includes(diag,'FromArgb('+rgb.join(',')+')');
+// The archived palette belongs to the immutable 1.0.0 release, not the active desktop theme.
+assert.deepEqual(ui.palette,{
+  ink:'#1C2E38',secondary:'#4C606E',accent:'#047869',surface:'#F5F8FA',
+  positive:'#DEF4EE',border:'#C3D3DA',button:'#FFFFFF'
+},'Windows 1.0.0 palette drift');
+const surfaces=cs('Surfaces'), popup=cs('TrayMenu');
+const menuRoles={Bg:'Paper',Ink:'Ink',Soft:'Muted',Line:'Line',Hover:'Hover',Accent:'Accent'};
+for(const role of ['Bg','Ink','Soft','Field','Line','Hover','Pressed','Accent','OnAccent']){
+  const pair=target.windowsTheme[role];
+  assert.equal(pair.length,2,role);
+  const levels=pair.map(hex=>{
+    assert.match(hex,/^#([A-F0-9]{2})\1\1$/,role+' must use a neutral gray');
+    return parseInt(hex.slice(1,3),16);
+  });
+  includes(diag,role+'=Tone('+levels.join(',')+',');
+  if(menuRoles[role])includes(popup,menuRoles[role]+'=Tone('+levels.join(',')+')');
 }
+includes(menu,'new TrayMenu(Look.Dark)');
+includes(diag,'f.BackColor=Bg');
+includes(diag,'Surface.Corners(f)');
+includes(surfaces,'caption=ColorTranslator.ToWin32(c.BackColor)');
+includes(surfaces,'DwmSetWindowAttribute(c.Handle,35,ref caption,4)');
+includes(surfaces,'edit.BackColor=Look.Field');
+includes(winSettings,'save.BackColor=Look.Accent');
+console.log('OK: Windows 1.0.0 palette, current light/dark surfaces, menu and title bar.');
 const tray=cs('StatusArt');
 includes(tray,'Frames='+JSON.stringify(target.status.frames).replaceAll('[','{').replaceAll(']','}'));
 includes(tray,'FrameMs='+target.status.frameMs+';');
