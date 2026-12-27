@@ -6,9 +6,17 @@ using System.Windows.Forms;
 
 namespace VoiceButton {
 internal static class Surface {
+    [DllImport("uxtheme.dll",CharSet=CharSet.Unicode)]static extern int SetWindowTheme(IntPtr hwnd,string app,string id);
     [DllImport("dwmapi.dll")]static extern int DwmSetWindowAttribute(IntPtr hwnd,int attr,ref int value,int size);
     public static void Corners(Control c){
         if(SystemInformation.HighContrast)return;
+        if(c is Form){
+            int dark=Look.Dark?1:0,caption=ColorTranslator.ToWin32(c.BackColor),text=ColorTranslator.ToWin32(c.ForeColor);
+            // Windows 11 accepts explicit caption and text colors. Earlier versions retain native chrome.
+            DwmSetWindowAttribute(c.Handle,20,ref dark,4);
+            DwmSetWindowAttribute(c.Handle,35,ref caption,4);
+            DwmSetWindowAttribute(c.Handle,36,ref text,4);
+        }
         int round=2;
         DwmSetWindowAttribute(c.Handle,33,ref round,4);
     }
@@ -25,11 +33,12 @@ internal static class Surface {
             path.CloseFigure();g.FillPath(brush,path);g.DrawPath(pen,path);
         }
     }
-    public static readonly Color Line=Color.FromArgb(204,216,218);
+    public static Color Line{get{return Look.Line;}}
     public static void Editor(Control owner,LocalEdit edit){
         if(SystemInformation.HighContrast){owner.Controls.Add(edit);return;}
+        if(Look.Dark)edit.HandleCreated+=(o,e)=>SetWindowTheme(edit.Handle,"DarkMode_Explorer",null);
         var frame=new EditorFrame{Bounds=edit.Bounds,Padding=new Padding(10,7,7,7),TabIndex=edit.TabIndex};
-        edit.BorderStyle=BorderStyle.None;edit.Dock=DockStyle.Fill;edit.BackColor=Color.White;
+        edit.BorderStyle=BorderStyle.None;edit.Dock=DockStyle.Fill;edit.BackColor=Look.Field;edit.ForeColor=Look.Ink;
         frame.Controls.Add(edit);owner.Controls.Add(frame);
         edit.GotFocus+=(o,e)=>frame.Invalidate();edit.LostFocus+=(o,e)=>frame.Invalidate();
         frame.MouseDown+=(o,e)=>edit.Focus();
@@ -37,7 +46,7 @@ internal static class Surface {
     sealed class EditorFrame:Panel {
         public EditorFrame(){DoubleBuffered=true;}
         protected override void OnPaint(PaintEventArgs e){PaintFrame(e.Graphics);}
-        void PaintFrame(Graphics g){Surface.Paint(g,this,Color.White,Line,ContainsFocus);}
+        void PaintFrame(Graphics g){Surface.Paint(g,this,Look.Field,Line,ContainsFocus);}
     }
 }
 internal sealed class SoftButton:Button {
@@ -50,10 +59,10 @@ internal sealed class SoftButton:Button {
     protected override void OnPaint(PaintEventArgs e){
         if(SystemInformation.HighContrast){base.OnPaint(e);return;}
         bool primary=BackColor==Look.Accent;
-        Color fill=!Enabled?Look.Bg:primary?(down?Color.FromArgb(0,85,74):over?Color.FromArgb(0,137,117):BackColor):
-            down?Color.FromArgb(212,237,230):over?Color.FromArgb(232,247,243):BackColor;
+        Color fill=!Enabled?Look.Bg:primary?(down?Look.Gray(Look.Dark,76,194):over?Look.Gray(Look.Dark,56,220):BackColor):
+            down?Look.Pressed:over?Look.Hover:BackColor;
         Surface.Paint(e.Graphics,this,fill,primary&&Enabled?fill:Surface.Line,Focused&&ShowFocusCues);
-        TextRenderer.DrawText(e.Graphics,Text,Font,ClientRectangle,Enabled?ForeColor:SystemColors.GrayText,
+        TextRenderer.DrawText(e.Graphics,Text,Font,ClientRectangle,Enabled?ForeColor:Look.Soft,
             TextFormatFlags.VerticalCenter|TextFormatFlags.HorizontalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis);
         if(Focused&&ShowFocusCues&&primary)ControlPaint.DrawFocusRectangle(e.Graphics,Rectangle.Inflate(ClientRectangle,-6,-5),ForeColor,fill);
     }
@@ -62,6 +71,7 @@ internal sealed class SoftCombo:ComboBox {
     public SoftCombo(){
         DropDownStyle=ComboBoxStyle.DropDownList;
         if(!SystemInformation.HighContrast){
+            BackColor=Look.Field;ForeColor=Look.Ink;
             SetStyle(ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw,true);
             DrawMode=DrawMode.OwnerDrawFixed;
             SelectedIndexChanged+=(o,e)=>Invalidate();DropDownClosed+=(o,e)=>Invalidate();
@@ -78,13 +88,14 @@ internal sealed class SoftCombo:ComboBox {
     }
     protected override void OnDrawItem(DrawItemEventArgs e){
         if(e.Index<0)return;
-        e.DrawBackground();
+        bool selected=(e.State&DrawItemState.Selected)!=0;
+        using(var brush=new SolidBrush(selected?Look.Accent:Look.Field))e.Graphics.FillRectangle(brush,e.Bounds);
         var r=Rectangle.Inflate(e.Bounds,-8,0);
-        TextRenderer.DrawText(e.Graphics,GetItemText(Items[e.Index]),Font,r,e.ForeColor,TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis);
+        TextRenderer.DrawText(e.Graphics,GetItemText(Items[e.Index]),Font,r,selected?Look.OnAccent:Look.Ink,TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis);
     }
     protected override void OnPaint(PaintEventArgs e){
         if(SystemInformation.HighContrast){base.OnPaint(e);return;}
-        Surface.Paint(e.Graphics,this,Enabled?Color.White:Look.Bg,Surface.Line,Focused);
+        Surface.Paint(e.Graphics,this,Enabled?Look.Field:Look.Bg,Surface.Line,Focused);
         int pad=(int)(10*DeviceDpi/96f),x=Width-2*pad,y=Height/2;
         Color ink=Enabled?Look.Ink:Look.Soft;
         TextRenderer.DrawText(e.Graphics,GetItemText(SelectedItem),Font,new Rectangle(pad,0,Width-4*pad,Height),ink,

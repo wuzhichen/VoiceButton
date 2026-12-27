@@ -14,7 +14,7 @@ internal sealed class Permissions:Form {
         summary=Look.Label(this,"",276,19,204,28,10,Look.Soft,false);summary.TextAlign=ContentAlignment.MiddleRight;
         for(int i=0;i<2;i++){
             int y=66+i*72;
-            Controls.Add(new Panel{Bounds=new Rectangle(24,y,456,1),BackColor=SystemColors.ControlLight});
+            Controls.Add(new Panel{Bounds=new Rectangle(24,y,456,1),BackColor=Look.Line});
             rows[i]=Look.Label(this,"",24,y+6,330,29,11,Look.Ink,true);
             Look.Label(this,i==0?"低层鼠标钩子和原始输入注册":"前台窗口、焦点与输入法事件监听",24,y+35,330,26,9,Look.Soft,false);
             Look.Button(this,"查看诊断",372,y+18,108,diagnose);
@@ -30,7 +30,7 @@ internal sealed class Permissions:Form {
         for(int i=0;i<2;i++){
             if(ok[i])count++;
             rows[i].Text=(ok[i]?"✓  ":"!  ")+(i==0?"鼠标监听":"焦点与组字")+" · "+(ok[i]?"可用":"不可用");
-            rows[i].ForeColor=ok[i]?Color.FromArgb(15,119,67):Color.FromArgb(169,81,0);
+            rows[i].ForeColor=ok[i]?Look.Ink:Look.Warning;
         }
         summary.Text=count+" / 2 项可用";
         note.Text="Windows 无需单独授予这两项权限。这里只检查监听注册，无法保证对高权限窗口发键或语音工具可用。\n"+

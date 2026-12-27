@@ -10,12 +10,12 @@ internal sealed class TrayMenu : ToolStripProfessionalRenderer {
     public readonly Color Paper,Ink,Muted,Accent,Line,Hover;
     public TrayMenu(bool night){
         dark=night;
-        Paper=Tone(0xFCFDFD,0x222627);Ink=Tone(0x151B1D,0xF8FAF9);
-        Muted=Tone(0x546168,0xB8C4C6);Accent=Tone(0x007866,0x52DDC6);
-        Line=Tone(0xDFE6E5,0x404849);Hover=Tone(0xE5F5F1,0x304541);
+        Paper=Tone(243,32);Ink=Tone(27,245);
+        Muted=Tone(87,190);Accent=Tone(36,240);
+        Line=Tone(207,78);Hover=Tone(231,58);
         RoundedEdges=false;
     }
-    Color Tone(int light,int night){return Color.FromArgb((dark?night:light)|unchecked((int)0xff000000));}
+    Color Tone(int light,int night){return Look.Gray(dark,light,night);}
     public void Apply(ToolStripDropDownMenu menu){
         menu.Opened-=RoundPopup;menu.Opened+=RoundPopup;
         menu.ShowImageMargin=false;menu.ShowCheckMargin=SystemInformation.HighContrast;
@@ -106,7 +106,7 @@ internal sealed class TrayRow:ToolStripMenuItem {
         int end=w-edge;
         if(toggle){
             int x=end-p(30),y=(h-p(16))/2;
-            TrayMenu.Round(g,Checked?theme.Accent:theme.Muted,new Rectangle(x,y,p(30),p(16)),p(8));
+            TrayMenu.Round(g,Checked?theme.Accent:theme.Line,new Rectangle(x,y,p(30),p(16)),p(8));
             using(var brush=new SolidBrush(theme.Paper))g.FillEllipse(brush,x+p(Checked?16:2),y+p(2),p(12),p(12));
             end=x-p(6);
         }else if(detail.Length>0){

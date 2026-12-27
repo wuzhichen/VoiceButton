@@ -55,7 +55,7 @@ internal sealed class VoiceSettings:Form,IMessageFilter {
         source=Look.Label(this,"",25,52,515,22,9,Look.Soft,false);source.AutoEllipsis=true;
         Look.Button(this,"权限检查…",312,15,114,()=>{StopRecord();permissions();});
         Look.Button(this,"重新检测",430,15,110,()=>Scan(InputSource.Current(Handle)));
-        foreach(int y in new[]{82,284,499})Controls.Add(new Panel{Bounds=new Rectangle(24,y,516,1),BackColor=SystemColors.ControlLight});
+        foreach(int y in new[]{82,284,499})Controls.Add(new Panel{Bounds=new Rectangle(24,y,516,1),BackColor=Look.Line});
         int row=0;
         foreach(string name in new[]{"工作模式","适用对象","按住说话键"})Look.Label(this,name,26,99+41*row++,98,26,9.75f,Look.Ink,false);
         mode=Box(99,410);target=Box(140,410);key=Box(181,276);
@@ -69,7 +69,7 @@ internal sealed class VoiceSettings:Form,IMessageFilter {
         feedback=Look.Label(this,"",27,443,511,48,9,Look.Soft,false);
         Look.Button(this,"恢复原版右 Alt",24,513,164,()=>{StopRecord();mode.SelectedIndex=0;Display(Shortcut.Create(165));feedback.Text="将恢复所有输入源使用右 Alt，点保存才生效。";});
         Look.Button(this,"取消",340,513,86,Close);
-        save=Look.Button(this,"保存",432,513,108,SaveDraft);save.BackColor=Look.Accent;save.ForeColor=Color.White;
+        save=Look.Button(this,"保存",432,513,108,SaveDraft);save.BackColor=Look.Accent;save.ForeColor=Look.OnAccent;
         mode.SelectedIndexChanged+=(o,e)=>{StopRecord();draft.Mode=(Mapping)mode.SelectedIndex;Configure();};
         target.SelectedIndexChanged+=(o,e)=>{if(!updating){StopRecord();SelectTarget();}};
         key.SelectedIndexChanged+=(o,e)=>{if(!updating){StopRecord();EnableChoice();Warn();}};

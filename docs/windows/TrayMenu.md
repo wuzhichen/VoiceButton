@@ -13,3 +13,9 @@ Windows 按钮、下拉框、练习区和听写区共用圆角样式。菜单与
 资源管理器增加对文件视图内 Pane、Custom 等容器的识别。确认文件视图后使用稳定的非编辑目标标识，继续复核前台窗口、焦点、布局与权限。准备阶段允许最多 600 毫秒等待本地听写框聚焦，只有确认焦点、仍在按住且没有组字才模拟语音键。松手不补点击、不发 Enter。真实资源管理器中键和输入法仍待复测。
 
 已有实例占用默认 EXE，执行 `.\apps\windows\build.ps1 -Test -DesktopTest -Isolated`，生成 `apps/windows/build/isolated/VoiceButton.exe`。输出 `Vectors: 20/20; extra: 63 passed; failures: 0`，包括 5 项资源管理器离线回归。两个共享检查通过。Observer 编译成功，独立观察器中未赋值的计数器产生 CS0649 警告。回退时退出隔离版并启动原路径版本。
+
+## 顶部标题栏与窗口同色
+
+设置、权限、诊断与临时听写按启动时的 Windows 应用主题使用中性灰，深色 #202020、浅色 #F3F3F3。Windows 11 使用 DWM 35 设置与客户区相同的标题栏颜色。系统不支持时保留原生标题栏，高对比度保留系统色。切换系统主题后重开应用生效。未修改 Mac 或品牌图标。
+
+运行 `.\apps\windows\build.ps1 -Test -DesktopTest`，输出 `Vectors: 20/20; extra: 65 passed; failures: 0`。产物 `apps/windows/build/VoiceButton.exe`。150% 离屏核对本机深色和模拟浅色，四个窗口两种模式设置标题栏颜色均返回 0。DWM 读取该属性返回 E_INVALIDARG，离屏截图不代表原生标题栏的最终合成效果。没有实测桌面交互。旧工具第 71 行仍要求 1.0.0 色值，独立共享分支同步新旧配色检查。

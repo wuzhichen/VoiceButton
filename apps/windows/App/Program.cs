@@ -55,7 +55,7 @@ internal sealed partial class Controller {
         }
     }
     void Rebuild(){while(menu.Items.Count>0){var old=menu.Items[0];menu.Items.RemoveAt(0);old.Dispose();}
-        theme=new TrayMenu(StatusArt.Ink()==Color.White);theme.Apply(menu);
+        theme=new TrayMenu(Look.Dark);theme.Apply(menu);
         string status=paused?"已暂停":Available==2?"已启用":"监听异常";
         string recent=output.Owned!=0?"语音快捷键已按下":last;
         var r=cfg.Routes;uint id=InputSource.Current(N.GetForegroundWindow());var chord=r.Resolve(id);

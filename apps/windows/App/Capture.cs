@@ -30,7 +30,7 @@ internal sealed class Capture:Form {
     public Action<bool> Cancel;public Action<string> Result;
     public Capture(IntPtr parent){Original=parent;initial=N.GetClipboardSequenceNumber();Look.Form(this,450,118,"VoiceButton  |  临时听写");
         ShowInTaskbar=false;TopMost=true;MinimizeBox=false;FormBorderStyle=FormBorderStyle.FixedToolWindow;KeyPreview=true;StartPosition=FormStartPosition.Manual;
-        title=Look.Label(this,"正在准备临时听写…   ·   Esc 取消",14,3,422,31,9.5f,Look.Accent,true);
+        title=Look.Label(this,"正在准备临时听写…   ·   Esc 取消",14,3,422,31,9.5f,Look.Ink,true);
         Edit.SetBounds(14,38,422,68);Edit.AccessibleName="临时听写";Surface.Editor(this,Edit);Edit.TextChanged+=(o,e)=>ChangedAt=N.Now;
         copy=Look.Button(this,"手动复制",342,2,94,()=>{if(!Manual||Edit.Composing||String.IsNullOrWhiteSpace(Edit.Text))return;
             if(Clip.TryWrite(Handle,N.GetClipboardSequenceNumber(),Edit.Text))Result("已手动复制");else SetManual("剪贴板不可用，请选中文字后手动复制");});copy.Visible=false;

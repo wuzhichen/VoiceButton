@@ -69,6 +69,11 @@ internal class Tests:IEffects {
             shell.g.Up(220,shell.p,1,shell.f.Copy());shell.Advance(1000);
             Check("Explorer hold releases once without click or Enter",heldInView&&shell.released==1&&shell.pairs==0&&shell.sink.Downs==0);
         }finally{shell.sink.Dispose();}
+        if(!SystemInformation.HighContrast){
+            var theme=new TrayMenu(Look.Dark);
+            Check("neutral title, window and menu palette",Look.Bg.R==Look.Bg.G&&Look.Bg.G==Look.Bg.B&&theme.Paper==Look.Bg&&theme.Ink==Look.Ink&&theme.Hover==Look.Hover&&theme.Accent==Look.Accent);
+            Check("legible primary and editor colors",Math.Abs(Look.Accent.R-Look.OnAccent.R)>160&&Math.Abs(Look.Field.R-Look.Ink.R)>160);
+        }
         bool glyphs=true;
         foreach(var color in new[]{Color.White,Color.Black})
         for(int i=-3;i<10;i++)using(var icon=StatusArt.Glyph(i,color))glyphs&=icon.Width==40&&icon.Height==40;
