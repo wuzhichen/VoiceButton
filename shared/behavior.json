@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "product": "VoiceButton",
+  "defaults": {
+    "mouseButton": 3,
+    "holdMs": 180,
+    "doubleEnter": true,
+    "caretGuard": true,
+    "fileCapture": true,
+    "launchAtLogin": false
+  },
+  "allowedButtons": [
+    3,
+    4,
+    5
+  ],
+  "holdChoicesMs": [
+    120,
+    180,
+    250,
+    350
+  ],
+  "interaction": {
+    "doubleClickMs": {
+      "source": "system",
+      "min": 250,
+      "max": 500
+    },
+    "motionTolerance": 10,
+    "enterRecheckMs": 45,
+    "cooldownMs": 450,
+    "voiceLimitMs": null,
+    "sendOnRelease": false,
+    "restoreMiddleAfterHold": false,
+    "tailGuardMs": 100
+  },
+  "capture": {
+    "minAfterUpMs": 850,
+    "quietMs": 650,
+    "settleTimeoutMs": 8000,
+    "replaceChangedClipboard": false
+  },
+  "voiceKey": {
+    "windows": "Right Alt",
+    "macos": "Right Option"
+  },
+  "textPolicy": "no real chat tests; no field text, audio, clipboard history or transcripts in logs"
+}

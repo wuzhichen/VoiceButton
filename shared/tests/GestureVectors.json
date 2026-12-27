@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "defaults": {"holdMs":180,"doubleMs":400,"cooldownMs":450,"recheckMs":45,"field":"editor-A","device":"A","editable":true,"doubleEnabled":true},
+  "cases": [
+    {"id":"G01","name":"link single","initial":{"editable":false},"events":[[0,"D"],[60,"U"]],"counts":[0,0,0],"nativeClicks":1},
+    {"id":"G02","name":"hold","events":[[0,"D"],[2800,"U"]],"counts":[1,1,0],"nativeClicks":0},
+    {"id":"G03","name":"double","events":[[0,"D"],[60,"U"],[150,"D"],[210,"U"]],"counts":[0,0,1]},
+    {"id":"G04","name":"triple","events":[[0,"D"],[50,"U"],[160,"D"],[210,"U"],[340,"D"],[400,"U"]],"counts":[0,0,1]},
+    {"id":"G05","name":"slow pair","events":[[0,"D"],[50,"U"],[620,"D"],[700,"U"]],"counts":[0,0,0]},
+    {"id":"G06","name":"first tap then hold","events":[[0,"D"],[60,"U"],[140,"D"],[1750,"U"]],"counts":[1,1,0]},
+    {"id":"G07","name":"focus moved","events":[[0,"D"],[50,"U"],[90,"focus","editor-B"],[150,"D"],[200,"U"]],"counts":[0,0,0]},
+    {"id":"G08","name":"focus changed before delayed dispatch","events":[[0,"D"],[55,"U"],[125,"D"],[190,"U"],[210,"focus","editor-B"]],"counts":[0,0,0]},
+    {"id":"G09","name":"secure","initial":{"password":true},"events":[[0,"D"],[50,"U"],[150,"D"],[200,"U"]],"counts":[0,0,0]},
+    {"id":"G10","name":"readonly","initial":{"editable":false},"events":[[0,"D"],[50,"U"],[150,"D"],[200,"U"]],"counts":[0,0,0]},
+    {"id":"G11","name":"movement","events":[[0,"D"],[50,"U"],[90,"move",50],[150,"D"],[200,"U"]],"counts":[0,0,0]},
+    {"id":"G12","name":"different devices","events":[[0,"D","A"],[50,"U","A"],[150,"D","B"],[200,"U","B"]],"counts":[0,0,0]},
+    {"id":"G13","name":"one hour no watchdog","events":[[0,"D"],[3600000,"U"]],"counts":[1,1,0],"notReleasedBeforeMs":3600000},
+    {"id":"G14","name":"detach","events":[[0,"D"],[650,"detach","A"],[800,"U"]],"counts":[1,1,0],"releasedByMs":650},
+    {"id":"G15","name":"pause","events":[[0,"D"],[820,"pause"],[1100,"U"],[1300,"D"],[1600,"U"]],"counts":[1,1,0],"releasedByMs":820},
+    {"id":"G16","name":"sleep pending","events":[[0,"D"],[80,"sleep"],[800,"wake"],[980,"U"]],"counts":[0,0,0]},
+    {"id":"G17","name":"raw plus hook duplicate","events":[[0,"D"],[2,"otherSource","D"],[600,"U"],[602,"otherSource","U"]],"counts":[1,1,0],"nativeClicks":0},
+    {"id":"G18","name":"own replay ignored","events":[[0,"injected","D"],[300,"injected","U"]],"counts":[0,0,0]},
+    {"id":"G19","name":"double disabled","initial":{"doubleEnabled":false},"events":[[0,"D"],[50,"U"],[150,"D"],[200,"U"]],"counts":[0,0,0]},
+    {"id":"G20","name":"modifier held","initial":{"physicalAlt":true},"events":[[0,"D"],[900,"U"]],"counts":[0,0,0]}
+  ]
+}

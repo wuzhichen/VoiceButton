@@ -1,0 +1,88 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+using Map=System.Collections.Generic.Dictionary<string,object>;
+namespace VoiceButton {
+internal class Tests:IEffects {
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr SendMessage(IntPtr w,int m,IntPtr a,IntPtr b);
+    static int pass,fail,extra;static readonly List<string> log=new List<string>();
+    static void Log(string text){Console.WriteLine(text);log.Add(text);}
+    // Real local, non-visible Win32 EDIT receiver. No system-wide input or external window is used.
+    LocalEdit sink;int pressed,released,pairs; long time,releaseAt=-1; bool held,paused,sleep;Point p;Gesture g;Target f;
+    public bool Begin(Stroke s){Require(!held,"double ownership");pressed++;held=true;return true;}
+    public void End(bool normal){Require(held,"orphan keyup");released++;held=false;releaseAt=time;}
+    public void Click(Stroke s){SendMessage(sink.Handle,0x207,(IntPtr)16,IntPtr.Zero);SendMessage(sink.Handle,0x208,IntPtr.Zero,IntPtr.Zero);}
+    public void Return(Stroke s,long id,long at){Require(id==g.Ticket&&!held&&f.Editor&&s.T.Same(f),"stale Enter");SendMessage(sink.Handle,0x100,(IntPtr)13,(IntPtr)1);SendMessage(sink.Handle,0x101,(IntPtr)13,(IntPtr)unchecked((int)0xc0000001));pairs++;}
+    public void Invalidate(){}
+    static void Require(bool ok,string why){if(!ok)throw new Exception(why);}
+    static void Check(string name,bool ok){if(!ok){fail++;Log("FAIL  "+name);}else{extra++;Log("PASS  "+name);}}
+    static bool Flag(Map d,string k,bool fallback){return d.ContainsKey(k)?(bool)d[k]:fallback;}
+    static int Num(object n){return Convert.ToInt32(n);}
+    void Advance(long to){Require(to>=time,"non-monotonic");while(time<to){time=Math.Min(to,time+5);g.Tick(time,p,f);}}
+    void Start(Map cfg){sink=new LocalEdit();var _=sink.Handle;
+        bool password=Flag(cfg,"password",false);g=new Gesture(this){AllowDouble=Flag(cfg,"doubleEnabled",true)};
+        f=new Target{Id="editor-A",Window=(IntPtr)1,Focus=(IntPtr)2,Hit=(IntPtr)2,Pid=9,Valid=!password,Voice=!password,OverEditor=true,Edit=Flag(cfg,"editable",true),Busy=Flag(cfg,"physicalAlt",false)};}
+    void Run(Map data,Map defs){var init=data.ContainsKey("initial")?(Map)data["initial"]:new Map();Start(init);
+        g.Hold=Num(defs["holdMs"]);g.DoubleMs=Num(defs["doubleMs"]);
+        foreach(object[] ev in (object[])data["events"]){Advance(Num(ev[0]));string type=(string)ev[1];object arg=ev.Length>2?ev[2]:null;int dev=arg!=null&&arg.ToString()=="B"?2:1;
+            switch(type){case "D":if(!paused&&!sleep)g.Down(time,p,dev,f.Copy(),10);break;
+            case "U":g.Up(time,p,dev,f.Copy());break;
+            case "move":p.X+=Num(arg);g.Move(p);break;
+            case "focus":f.Id=(string)arg;f.Revision++;g.Reset();break;
+            case "pause":paused=true;g.Reset();break;case "sleep":sleep=true;g.Reset();break;case "wake":sleep=false;g.Reset();break;
+            case "detach":g.Detach(dev);break;
+            case "injected":case "otherSource":break; // Router drops marked input; Raw never drives Gesture.
+            default:throw new Exception("unknown event "+type);}}
+        Advance(time+1000);object[] counts=(object[])data["counts"];
+        Require(pressed==Num(counts[0])&&released==Num(counts[1])&&pairs==Num(counts[2])&&sink.Returns==pairs,"counts "+pressed+"/"+released+"/"+pairs+" received="+sink.Returns);
+        Require(!held&&!g.Pending&&!g.Speaking,"not idle");Require(sink.Downs==sink.Ups,"partial click");
+        if(data.ContainsKey("nativeClicks"))Require(sink.Ups==Num(data["nativeClicks"]),"native clicks "+sink.Ups);
+        if(data.ContainsKey("notReleasedBeforeMs"))Require(releaseAt>=Num(data["notReleasedBeforeMs"]),"early release");
+        if(data.ContainsKey("releasedByMs"))Require(releaseAt>=0&&releaseAt<=Num(data["releasedByMs"]),"late release");}
+    static Signal Sig(SignalType t,long at,int dev){return new Signal{Type=t,At=at,Device=dev};}
+    static void Extra(string dir){
+        Check("x64 INPUT / RAWINPUT / header / mouse hook layout",N.Size==40&&Marshal.SizeOf(typeof(N.Raw))==48&&N.HeadSize==24&&Marshal.SizeOf(typeof(N.MouseLL))==32);
+        var d=N.Key(165,true,true);var u=N.Key(165,false,true);
+        Check("E0 38 one down + up",d.u.k.scan==0x38&&d.u.k.vk==0&&d.u.k.flags==9&&u.u.k.flags==11&&u.u.k.extra==N.Tag);
+        Check("VK_RMENU fallback",N.Key(165,true,false).u.k.vk==165&&N.Key(165,true,false).u.k.flags==1);
+        Check("Enter not numpad",N.Key(13,true,false).u.k.flags==0&&N.Key(13,false,false).u.k.flags==2);
+        Check("mouse tag + side button",N.Mouse(3,true).u.m.extra==N.Tag&&N.Mouse(3,false).u.m.flags==64&&N.Mouse(5,true).u.m.data==2);
+        Check("UIA expired / negative",Rules.Fresh(299,0)&&!Rules.Fresh(301,0)&&!Rules.Fresh(1,2));
+        Check("ambiguous / conflicting readonly",!Rules.Writable(true,true,false,true,null,null)&&!Rules.Writable(true,true,false,true,false,true)&&!Rules.Writable(true,true,true,true,false,false));
+        Check("terminal / credential excluded",Access.Excluded("WindowsTerminal","")&&Access.Excluded("CredentialUIBroker","")&&Access.Excluded("any","ConsoleWindowClass"));
+        Check("clipboard delay",Rules.Finish(true,false,699,849,1,1)==Settle.Wait&&Rules.Finish(true,false,649,851,1,1)==Settle.Wait);
+        Check("late text + stable",Rules.Finish(true,false,650,850,1,1)==Settle.Copy);
+        Check("empty cancel",Rules.Finish(false,false,9000,8000,1,1)==Settle.Close);
+        Check("clipboard collision",Rules.Finish(true,false,1000,900,1,2)==Settle.Manual&&Rules.Finish(true,false,1000,900,0,0)==Settle.Manual);
+        Check("marked composition",Rules.Finish(true,true,2000,1200,1,1)==Settle.Wait&&Rules.Finish(true,true,8000,8000,1,1)==Settle.Manual);
+        var match=new Matcher();match.Add(Sig(SignalType.RawDown,1,7));match.Add(Sig(SignalType.Down,3,0));Check("raw before hook",match.Next(3,false).Device==7&&!match.Pending);
+        match.Add(Sig(SignalType.Up,9,0));match.Add(Sig(SignalType.RawUp,11,7));Check("hook before raw",match.Next(12,false).Device==7);
+        match.Add(Sig(SignalType.Down,20,0));Check("raw missing -> no identity",match.Next(25,false)==null&&match.Next(51,false).Device==0);
+        match.Add(Sig(SignalType.Up,55,0));Check("release does not wait",match.Next(55,true).Device==0);
+        match.Add(Sig(SignalType.RawDown,75,7));match.Add(Sig(SignalType.RawDown,76,8));match.Add(Sig(SignalType.Down,77,0));Check("ambiguous devices",match.Next(77,false).Device==0);
+        foreach(string mode in new[]{"selection","ime","shift","expired","off target","unknown device","window switched","cancel after second up","drag out and back","repeat down"}){
+            var t=new Tests();t.Start(new Map());try{int device=mode=="unknown device"?0:1;
+                t.g.Down(0,t.p,device,t.f.Copy(),10);t.Advance(50);t.g.Up(50,t.p,device,t.f.Copy());t.Advance(140);t.g.Down(140,t.p,device,t.f.Copy(),10);
+                if(mode=="drag out and back"){t.g.Move(new Point(15,0));t.g.Move(t.p);}if(mode=="repeat down")t.g.Down(150,t.p,device,t.f.Copy(),10);
+                t.Advance(200);t.g.Up(200,t.p,device,t.f.Copy());if(mode=="selection")t.f.Selection=true;if(mode=="ime")t.f.Compose=true;
+                if(mode=="shift")t.f.Busy=true;if(mode=="expired")t.f.Valid=false;if(mode=="off target")t.f.OverEditor=false;
+                if(mode=="window switched")t.f.Window=(IntPtr)3;if(mode=="cancel after second up")t.g.Reset();
+                t.Advance(1500);Check(mode,t.pairs==(mode=="repeat down"?1:0)&&!t.g.Pending);
+            }finally{t.sink.Dispose();}}
+        foreach(int ms in Settings.Holds){var t=new Tests();t.Start(new Map());t.g.Hold=ms;t.g.Down(0,t.p,3,t.f.Copy(),10);t.Advance(ms-1);bool early=t.held;t.Advance(ms);bool at=t.held;t.Advance(1500);t.g.Up(1500,t.p,3,t.f.Copy());t.g.Up(1501,t.p,3,t.f.Copy());Check("threshold "+ms,!early&&at&&!t.held&&t.pressed==1&&t.released==1&&t.sink.Downs==0);t.sink.Dispose();}
+        var tail=new Tests();tail.Start(new Map());tail.g.Down(0,tail.p,1,tail.f.Copy(),10);tail.Advance(660);tail.g.Up(660,tail.p,1,tail.f.Copy());tail.g.Down(675,tail.p,1,tail.f.Copy(),10);tail.g.Up(700,tail.p,1,tail.f.Copy());tail.Advance(1800);Check("tail ghost blocked",tail.sink.Downs==0&&tail.pairs==0);tail.sink.Dispose();
+        string file=Path.Combine(dir,"test-"+Guid.NewGuid().ToString("N")+".ini");try{var c=new Settings();bool ok=c.Save(file);c.Hold=350;c.Button=5;c.Key=163;c.Guard=false;c.Double=false;c.Shell=false;c.Scan=false;ok=ok&&c.Save(file);var r=Settings.Load(file);
+            if(!ok)Log("Config IO error: "+c.LastSaveError.ToString("X8"));Check("settings replace + reload",ok&&r.Button==5&&r.Hold==350&&r.Key==163&&!r.Double&&!r.Guard&&!r.Shell&&!r.Scan);
+            File.WriteAllText(file,"hold=1\nbutton=1\nkey=13\n");r=Settings.Load(file);Check("invalid settings",r.Hold==180&&r.Button==3&&r.Key==165);
+        }finally{if(File.Exists(file))File.Delete(file);}
+    }
+    [STAThread] static int Main(string[] args){Application.EnableVisualStyles();var json=(Map)new JavaScriptSerializer().DeserializeObject(File.ReadAllText(args[0]));
+        foreach(Map data in (object[])json["cases"]){Tests t=new Tests();try{t.Run(data,(Map)json["defaults"]);pass++;Log("PASS  "+data["id"]+" "+data["name"]+"   down/up/enter="+t.pressed+"/"+t.released+"/"+t.pairs+" clicks="+t.sink.Ups+" release="+t.releaseAt);}
+            catch(Exception ex){fail++;Log("FAIL  "+data["id"]+" "+ex.Message);}finally{if(t.sink!=null)t.sink.Dispose();}}
+        Extra(args[1]);Log("Vectors: "+pass+"/20; extra: "+extra+" passed; failures: "+fail);File.WriteAllLines(Path.Combine(args[1],"results.txt"),log);return pass==20&&fail==0?0:1;}
+}
+}

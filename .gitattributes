@@ -1,0 +1,11 @@
+* text=auto eol=lf
+*.ps1 text eol=lf
+*.sh text eol=lf
+*.cs text eol=lf
+*.exe binary
+*.icns binary
+*.ico binary
+*.png binary
+*.dmg binary
+*.zip binary
+releases/** -text
