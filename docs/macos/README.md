@@ -1,4 +1,10 @@
-# macOS 0.2.1（build 5）接入验证 · 2026-12-27
+# macOS 1.1.0（build 6）发行验证
+
+基于 `21ff338`，菜单从应用包读取版本。`bash apps/macos/test.sh` 完成 Apple 芯片构建、签名、9 组原生自检和 20/20 个共享模拟手势场景。`node tools/icons.mjs --check`、`node tools/check.mjs` 均通过。
+
+[发行包及 SHA-256](../../releases/macos/1.1.0/) 使用 `ditto -c -k --norsrc --keepParent` 封装。解包后核对版本 1.1.0、构建号 6、最低系统 13.0，`codesign --verify --strict` 通过，`diff -qr` 确认与受测应用一致。仅有本地 ad hoc 签名，未经公证。未替换已安装实例，未实测物理鼠标、权限重授、麦克风、真实输入法和跨平台截图。回退时先退出，再恢复 [0.2.1](../../releases/macos/0.2.1/)。
+
+## macOS 0.2.1（build 5）接入验证 · 2026-12-27
 
 来源：已安装版本对应的 0.2.1 源码，仓库接入前基线 `5d9c40d`。环境：macOS 27.3 (26C62)，arm64，Swift 6.4.4，Swift 5 语言模式，目标 macOS 13.0，Node 26.15.1。
 
