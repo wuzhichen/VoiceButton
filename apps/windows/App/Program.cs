@@ -88,7 +88,8 @@ internal sealed partial class Controller {
     public void Welcome(){if(!cfg.Introduced){cfg.Introduced=true;cfg.Save(Settings.FileName);ShowDiag();}}
     public void RequestShow(){if(!exiting)N.PostMessage(sink.Handle,0x8003,IntPtr.Zero,IntPtr.Zero);}
     string Details(){return "配对 "+m.Matched+"    "+N.ButtonName(cfg.Button)+" / "+cfg.Hold+" ms    "+(cfg.Scan?"扫描码":"虚拟键")+"    "+(probe.Latest.T.Valid&&!Rules.Fresh(N.Now,probe.Latest.Start)?"焦点检测超时":probe.Latest.Why)+(source.EventsOk?"":"    焦点事件不可用")+(sink.SessionRegistered?"":"    会话通知不可用");}
-    void ShowDiag(){if(exiting||panel!=null||output.Dirty)return;
+    void ShowDiag(){if(exiting||output.Dirty)return;
+        var active=panel??parked;if(active!=null){active.Activate();active.Edit.Focus();return;}
         if(diag==null||diag.IsDisposed){diag=new Diagnostics(m,()=>CurrentKey,()=>paused,Toggle,()=>last,Details,Quit);
             diag.FormClosed+=(o,e)=>{probe.Practice=IntPtr.Zero;probe.PracticeIme=false;if(!exiting)probe.Changed();};
             diag.Editor.Composition+=value=>{probe.PracticeIme=value;if(!exiting)probe.Request();};

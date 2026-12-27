@@ -4,23 +4,74 @@ using System.Drawing;
 using System.Windows.Forms;
 namespace VoiceButton {
 internal static class Pipeline {
-    [STAThread] static void Main(){Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);using(var c=new Controller(true)){c.RunLocal();Application.Run(c);}}
+    [STAThread] static void Main(){Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);if(Array.IndexOf(Environment.GetCommandLineArgs(),"--origin")>=0){
+        using(var f=new Form{Text="VoiceButton · 离线焦点来源"})
+        using(var clock=new Timer{Interval=5000}){
+            f.Controls.Add(new LocalEdit{Dock=DockStyle.Fill});
+            clock.Tick+=(o,e)=>f.Close();clock.Start();Application.Run(f);
+        }
+        return;
+    }
+    using(var c=new Controller(true)){c.RunLocal();Application.Run(c);}}
 }
-// Compile-only lab. Feed ordered hook/Raw messages after permission checks.
+// Desktop-only lab. Feed ordered hook/Raw messages after permission checks.
 // The production controller runs but all output is redirected to this process's own local edit.
 internal sealed partial class Controller {
     readonly System.Windows.Forms.Timer steps=new System.Windows.Forms.Timer{Interval=25};long started;int phase;int voice;int ended;Point center;
+    readonly bool auto=Array.IndexOf(Environment.GetCommandLineArgs(),"--auto")>=0;
+    int scanDown,scanUp;
+    System.Diagnostics.Process origin;
+    uint SimulateKeys(N.INPUT[] events){
+        foreach(var input in events){
+            if(input.u.k.scan!=0x38)return 0;
+            if(input.u.k.flags==9)scanDown++;else if(input.u.k.flags==11)scanUp++;
+        }
+        return (uint)events.Length;
+    }
+    void Complete(bool ok,string message){
+        if(origin!=null){if(!origin.HasExited)origin.CloseMainWindow();origin.Dispose();}
+        steps.Stop();last=message;paused=true;Apply();
+        if(auto){
+            System.IO.File.WriteAllText(Application.ExecutablePath+".txt",(ok?"PASS ":"FAIL ")+message+" / "+probe.Latest.Why);
+            Environment.ExitCode=ok?0:1;Quit();
+        }
+    }
     public void RunLocal(){source.Enabled=false;diag.Text="VoiceButton  |  本地链路自测";started=N.Now;steps.Tick+=(o,e)=>Simulate();steps.Start();}
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr SendMessage(IntPtr w,int msg,IntPtr a,IntPtr b);
     void Simulate(){if(diag.IsDisposed||exiting){steps.Stop();return;}long elapsed=N.Now-started;
-        if(phase==0){if(elapsed<350||!m.HookOk||!probe.Latest.T.Valid||!diag.Editor.Focused)return;
+        if(phase==0){if(elapsed>3500){Complete(false,"focus timeout");return;}if(elapsed<350||!m.HookOk||!probe.Latest.T.Valid||!diag.Editor.Focused)return;
             paused=false;cfg.Double=true;cfg.Hold=180;cfg.Button=3;Apply();source.Enabled=false;
-            center=diag.Editor.PointToScreen(new Point(16,16));if(!probe.Current(center,cfg.Key).Editor){last="测试中止：练习框未获得可编辑焦点";steps.Stop();return;}phase++;started=N.Now;return;}
-        if(!diag.Editor.Focused){last="测试中止：离开练习框";steps.Stop();return;}
-        int[] due={0,10,80,195,260,850,920,1610,2000,2350};if(elapsed<due[phase])return;
-        if(phase==9){steps.Stop();source.Captured=0;bool ok=diag.Editor.Returns==1&&diag.Editor.Lines.Length==2&&diag.Editor.Downs==1&&diag.Editor.Ups==1&&voice==1&&ended==1&&m.Matched==8;last=(ok?"通过":"失败")+"  点击 "+diag.Editor.Downs+" / "+diag.Editor.Ups+"   换行 "+diag.Editor.Returns+"   语音模拟 "+voice+" / "+ended+"    配对 "+m.Matched;paused=true;Apply();return;}
-        bool down=phase%2==1;source.Captured=down?1:0;
+            center=diag.Editor.PointToScreen(new Point(16,16));if(!probe.Current(center,cfg.Key).Editor){last="测试中止：练习框未获得可编辑焦点";Complete(false,last);return;}phase++;started=N.Now;return;}
+        if(phase<9&&!diag.Editor.Focused){last="测试中止：离开练习框";Complete(false,last);return;}
+        int[] due={0,10,80,195,260,850,920,1610,2000,2350,3550,3900,4450,4510,4620,4680,5100};if(elapsed<due[phase])return;
+        if(phase==9){
+            if(origin==null){origin=System.Diagnostics.Process.Start(Application.ExecutablePath,"--origin");return;}
+            var local=probe.Latest.T;
+            if(elapsed>5300){Complete(false,"offline foreground timeout");return;}
+            if(!local.Valid||local.Pid!=origin.Id||!probe.Matches(local)||elapsed<3100)return;
+            started=N.Now-2350;
+        }
+        if(phase==10&&(!gesture.Speaking||panel==null||!panel.Ready||output.Owned!=165)){
+            Complete(false,"panel start: "+last+" down="+scanDown+" up="+scanUp);return;}
+        if(phase==11){
+            if(panel==null||!panel.Waiting||scanDown!=1||scanUp!=1||diag.Editor.Returns!=1){
+                Complete(false,"panel release or first double failed");return;
+            }
+            N.SetForegroundWindow(diag.Handle);diag.Activate();diag.Editor.Focus();phase++;return;
+        }
+        if(phase>=12&&(!diag.Editor.Focused||panel!=null||parked==null)){
+            Complete(false,"recovery phase="+phase+" focused="+diag.Editor.Focused+" active="+(panel!=null)+" parked="+(parked!=null)+" foreground="+(N.GetForegroundWindow()==diag.Handle)+" last="+last);return;
+        }
+        if(phase==16){
+            bool ok=diag.Editor.Returns==2&&diag.Editor.Lines.Length==3&&diag.Editor.Downs==1&&diag.Editor.Ups==1&&
+                voice==1&&ended==2&&m.Matched==14&&scanDown==1&&scanUp==1&&!output.Dirty;
+            Complete(ok,"click="+diag.Editor.Downs+"/"+diag.Editor.Ups+" Enter="+diag.Editor.Returns+
+                " holds="+(voice+scanDown)+"/"+ended+" paired="+m.Matched+" E0 38="+scanDown+"/"+scanUp);
+            return;
+        }
+        bool down=phase>=12?phase%2==0:phase%2==1;source.Captured=down?1:0;
         var a=new Signal{Type=down?SignalType.Down:SignalType.Up,Point=center,Generation=source.CurrentGeneration,At=N.Now,Target=probe.Current(center,cfg.Key)};
+        if(phase==9){if(a.Target.Pid!=origin.Id){Complete(false,"origin changed");return;}a.Target.Shell=true;}
         var b=new Signal{Type=down?SignalType.RawDown:SignalType.RawUp,Generation=source.CurrentGeneration,At=N.Now,Device=6};
         source.Queue.Enqueue(down?a:b);source.Queue.Enqueue(down?b:a);phase++;Drain();}
     bool LocalClick(){if(diag.IsDisposed||!diag.Editor.Focused)return false;SendMessage(diag.Editor.Handle,0x207,(IntPtr)16,IntPtr.Zero);SendMessage(diag.Editor.Handle,0x208,IntPtr.Zero,IntPtr.Zero);return true;}

@@ -33,7 +33,7 @@ macOS 使用 Swift / AppKit，Windows 使用 C# / WinForms 和 Win32。两端以
 Windows 主分支已加入三种语音快捷键模式、录制与本地试说、新托盘菜单和深浅色主题。上方下载的 Windows 1.0.0 仍使用原版界面，新功能待实机验收后发布。
 
 - [Mac 源码与构建](apps/macos/README.md) · [Mac 验证记录](docs/macos/README.md) · [双端验收清单](docs/parity.md)
-- [Windows 开发版说明](apps/windows/README.md) · [Windows 构建](docs/windows/Development.md) · [1.0.0 实机记录](docs/windows/TestReport-1.0.0.md) · [迁移记录](docs/windows/MacParity-021.md) · [菜单与主题验证](docs/windows/TrayMenu.md)
+- [Windows 开发版说明](apps/windows/README.md) · [Windows 构建](docs/windows/Development.md) · [1.0.0 实机记录](docs/windows/TestReport-1.0.0.md) · [迁移记录](docs/windows/MacParity-021.md) · [菜单与主题验证](docs/windows/TrayMenu.md) · [第三方应用听写](docs/windows/AppCapture.md)
 - [20 个共享手势场景](shared/tests/GestureVectors.json) · [协作约定](AGENTS.md)
 
 <details>

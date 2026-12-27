@@ -5,8 +5,15 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using Role=System.Windows.Automation.ControlType;
 using Map=System.Collections.Generic.Dictionary<string,object>;
 namespace VoiceButton {
+// Isolate the production release path from mouse hooks, the desktop and personal settings.
+internal sealed partial class Controller {
+    internal Controller(Capture local,Output simulated){
+        cfg=new Settings();panel=local;output=simulated;gesture=new Gesture(this);
+    }
+}
 internal class Tests:IEffects {
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr SendMessage(IntPtr w,int m,IntPtr a,IntPtr b);
     static int pass,fail,extra;static readonly List<string> log=new List<string>();
@@ -57,6 +64,16 @@ internal class Tests:IEffects {
                 Check("tray menu bounds and check state "+(dark?"dark":"light"),row.Checked&&row.Width<=popup.Width&&row.Height>=row.Font.Height&&title.Width<=popup.Width);
             }
         }
+        Check("Pulse root file surface",Probe.PulseSurface("pulse","PulseMainWindow",true,Role.Window));
+        Check("Pulse only its own class",!Probe.PulseSurface("pulse","Other",true,Role.Window)&&!Probe.PulseSurface("other","PulseMainWindow",true,Role.Window));
+        Check("Pulse preserves editor and child focus",!Probe.PulseSurface("pulse","PulseMainWindow",true,Role.Edit)&&!Probe.PulseSurface("pulse","PulseMainWindow",false,Role.Pane));
+        Check("WebView blank document or pane",Probe.WebPanel(Role.Document,false)&&Probe.WebPanel(Role.Pane,false));
+        Check("WebView preserves input controls",!Probe.WebPanel(Role.Edit,false)&&!Probe.WebPanel(Role.ComboBox,false)&&!Probe.WebPanel(Role.Document,true));
+        var web=new Target{Valid=true,Edit=true,Selection=false,OverEditor=true,Layout=1,Id="same"};
+        var otherWeb=web.Copy();
+        Probe.SetWebRoute(web,Role.Edit,11);Probe.SetWebRoute(otherWeb,Role.Edit,12);
+        Check("WebView no Enter or cross-process match",!web.Shell&&!web.Editor&&!web.Same(otherWeb));
+        Check("WebView requires real child",!Probe.WebViewChild(IntPtr.Zero,IntPtr.Zero,11));
         Check("Explorer blank pane inside file view",Probe.FileSurface("CabinetWClass","DirectUIHWND",System.Windows.Automation.ControlType.Pane,true));
         Check("Explorer other pane excluded",!Probe.FileSurface("CabinetWClass","DirectUIHWND",System.Windows.Automation.ControlType.Pane,false));
         Check("Explorer address and rename excluded",!Probe.FileSurface("CabinetWClass","Edit",System.Windows.Automation.ControlType.Edit,true)&&!Probe.FileSurface("CabinetWClass","DirectUIHWND",System.Windows.Automation.ControlType.Edit,true));
@@ -106,6 +123,24 @@ internal class Tests:IEffects {
         Check("UIA expired / negative",Rules.Fresh(299,0)&&!Rules.Fresh(301,0)&&!Rules.Fresh(1,2));
         Check("ambiguous / conflicting readonly",!Rules.Writable(true,true,false,true,null,null)&&!Rules.Writable(true,true,false,true,false,true)&&!Rules.Writable(true,true,true,true,false,false));
         Check("terminal / credential excluded",Access.Excluded("WindowsTerminal","")&&Access.Excluded("CredentialUIBroker","")&&Access.Excluded("any","ConsoleWindowClass"));
+        Check("panel waits beyond previous 600 ms deadline",Capture.DecideStart(850,true,true,false,false)==Capture.Start.Wait);
+        Check("panel starts only after local focus",Capture.DecideStart(910,true,true,true,false)==Capture.Start.Press);
+        Check("panel rejects late press after release",Capture.DecideStart(80,false,true,true,false)==Capture.Start.Recover);
+        Check("panel rejects foreign foreground",Capture.DecideStart(80,true,false,true,false)==Capture.Start.Recover);
+        Check("panel waits for composition then offers retry",Capture.DecideStart(100,true,true,true,true)==Capture.Start.Wait&&Capture.DecideStart(1500,true,true,true,true)==Capture.Start.Recover);
+        using(var local=new Capture(IntPtr.Zero)){
+            int writes=0;var simulated=new Output(new Metrics(),a=>{writes+=a.Length;return (uint)a.Length;});
+            using(var ctl=new Controller(local,simulated)){
+                ctl.End(true);
+                Check("early release keeps panel without output",local.CanRetry&&!local.IsDisposed&&writes==0);
+                simulated.Press(Shortcut.Create(165),true);local.Listening();ctl.End(false);
+                Check("focus interruption releases key and preserves panel",local.CanRetry&&!simulated.Dirty&&writes==2);
+                local.Finish();local.Check();
+                Check("focus loss while settling preserves panel",local.CanRetry&&!local.Waiting);
+                local.Edit.Text="offline";
+                Check("late text stays in manual copy mode",local.Manual&&!local.CanRetry&&local.Edit.TextLength==7&&!local.ClosingNow);
+            }
+        }
         Check("clipboard delay",Rules.Finish(true,false,699,849,1,1)==Settle.Wait&&Rules.Finish(true,false,649,851,1,1)==Settle.Wait);
         Check("late text + stable",Rules.Finish(true,false,650,850,1,1)==Settle.Copy);
         Check("empty cancel",Rules.Finish(false,false,9000,8000,1,1)==Settle.Close);

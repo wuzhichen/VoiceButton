@@ -28,7 +28,7 @@
 
 ## 当前状态
 
-- Windows：初版[迁移记录](windows/MacParity-021.md)之后，开发版 `9717c71` 通过 20 个共享场景和 65 个额外检查，详见[菜单、资源管理器及主题验证](windows/TrayMenu.md)。`-DesktopTest` 仅编译桌面测试工具，未执行桌面链路。[原版 1.0.0 实测](windows/TestReport-1.0.0.md)只适用于原发行包。
+- Windows：开发版 `c641903` 通过 20 个共享场景和 81 个额外检查。`-DesktopTest` 仅编译桌面工具；[第三方应用听写记录](windows/AppCapture.md)另有 Lab 和 Pipeline 离线运行结果。WebView2 非编辑区域和 Pulse 文件区复用资源管理器听写开关，跨进程控件禁用双击回车。Pulse 未公开的自绘编辑器可能被误判为文件区，真实听写与自动复制待验。参见[听写框激活与恢复](windows/CaptureLifetime.md)、[菜单与主题](windows/TrayMenu.md)、[初版迁移](windows/MacParity-021.md)。[原版 1.0.0 实测](windows/TestReport-1.0.0.md)只适用于原发行包。
 - macOS：0.2.1 已接入，见 [验证记录](macos/README.md)。尚无双端实机对照截图，不能据此判定已统一。
 
 ## Windows 标题栏配色
