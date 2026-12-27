@@ -24,7 +24,7 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
     Shortcut activeChord;
     uint originalLayout,heldLayout;
     IntPtr originalWindow;
-    bool testing;
+    bool testing,retrying;
     int CurrentKey {get{var c=cfg.Routes.Resolve(InputSource.Current(N.GetForegroundWindow()));return c==null?0:c.Primary;}}
     bool Online{get{return !paused&&!locked&&!asleep&&!exiting&&m.HookOk;}}
     public Controller(bool diagnostic){
@@ -36,8 +36,9 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
     void Apply(){gesture.Hold=cfg.Hold;gesture.AllowDouble=cfg.Double;gesture.Guard=cfg.Guard&&cfg.Button==3;gesture.DoubleMs=Math.Min(500,Math.Max(250,(int)N.GetDoubleClickTime()));
         if(source!=null){source.Button=cfg.Button;source.Key=CurrentKey;source.Enabled=Online&&panel==null&&!output.Dirty;}RefreshTray();}
     void Reset(string why,bool restore){if(resetting)return;resetting=true;
-        try{testing=false;if(source!=null){source.Enabled=false;source.Reset();}matcher.Clear();verify=null;Dismiss(restore);gesture.Reset();speakingWindow=speakingFocus=IntPtr.Zero;last=why;
+        try{testing=retrying=false;if(source!=null){source.Enabled=false;source.Reset();}matcher.Clear();verify=null;var closing=panel;panel=null;gesture.Reset();speakingWindow=speakingFocus=IntPtr.Zero;last=why;
             if(!output.Release()){last="按键释放受阻，请手按再松开目标键";releaseRetry=N.Now+150;}
+            if(closing!=null)closing.Dismiss(restore&&!output.Dirty);
             probe.ClearIme();probe.Changed();Apply();
         }finally{resetting=false;}}
     void Dismiss(bool restore){var old=panel;panel=null;if(old!=null)old.Dismiss(restore);}
@@ -46,10 +47,10 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
         while(source.Queue.TryDequeue(out s)){
             if(s.Type==SignalType.Ready){Apply();continue;}
             if(s.Generation!=source.CurrentGeneration)continue;
-            if(s.Type==SignalType.Removed){if(testing||gesture.Active||matcher.Pending||gesture.Device==s.Device||verify!=null)Reset("设备断开，已重置",false);else matcher.Clear();continue;}
+            if(s.Type==SignalType.Removed){if(retrying||testing||gesture.Active||matcher.Pending||gesture.Device==s.Device||verify!=null)Reset("设备断开，已重置",false);else matcher.Clear();continue;}
             if(!Online)continue;
             if(s.Type==SignalType.Focus){
-                if(panel!=null){if(!panel.Manual&&output.Owned!=0&&!panel.Ready)Reset("已切换窗口",false);continue;}
+                if(panel!=null){if(output.Owned!=0&&!panel.Ready)InterruptPanel("焦点已切换");continue;}
                 if(gesture.Speaking){if(!StillSpeakingHere())Reset("焦点已切换",false);}
                 else if(gesture.Pending||matcher.Pending||verify!=null)Reset("焦点切换，已撤销手势",false);continue;}
             if(s.Type==SignalType.Cancel){Reset("重叠按钮已取消",false);continue;}
@@ -60,14 +61,37 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
             matcher.Add(s);
         }Pump();
     }
+    bool RetryPanel(){
+        if(panel==null||!panel.CanRetry||!panel.Ready||!panel.RetryHeld||!Online||gesture.Active||
+           retrying||testing||output.Dirty||panel.Edit.Composing||Access.Marked(panel.Edit.Handle))return false;
+        heldLayout=InputSource.Current(panel.Handle);
+        if(heldLayout==0||!panel.Ready||!output.Begin(activeChord,cfg.Scan,true))return false;
+        retrying=true;last="临时听写中";RefreshTray();return true;
+    }
+    void StopPanelRetry(){
+        if(!retrying)return;
+        retrying=false;End(true);
+    }
+    void InterruptPanel(string reason){
+        if(panel==null||panel.Manual)return;
+        // Release immediately, but keep the editor and the original clipboard sequence.
+        if(retrying){retrying=false;End(false);}
+        else if(gesture.Speaking){source.Reset();matcher.Clear();gesture.Reset();}
+        if(panel!=null&&!output.Dirty){panel.Recover(reason);last=reason;}
+    }
     bool StillSpeakingHere(){int pid;return N.GetForegroundWindow()==speakingWindow&&N.Focus(speakingWindow,out pid)==speakingFocus;}
     void Pump(){if(exiting||resetting)return;long now=N.Now;
         if(now>=nextTheme){LoadArt();RefreshTray();}
-        if(output.Dirty&&!testing&&!gesture.Speaking&&now>=releaseRetry){releaseRetry=now+200;if(output.Release()){last="按键已释放";Apply();}}
-        if(!gesture.Speaking&&!testing)source.Key=CurrentKey;
-        if(gesture.Speaking&&(!Online||!N.DefaultDesktop()||panel!=null&&output.Owned!=0&&!panel.Ready))Reset("监听或听写焦点已中断",false);
+        if(output.Dirty&&!testing&&!retrying&&!gesture.Speaking&&now>=releaseRetry){releaseRetry=now+200;if(output.Release()){last="按键已释放";Apply();}}
+        if(!gesture.Speaking&&!testing&&!retrying)source.Key=CurrentKey;
+        if((gesture.Speaking||retrying)&&(!Online||!N.DefaultDesktop()))Reset("监听或桌面已中断",false);
+        if(panel!=null&&(gesture.Speaking||retrying)&&output.Owned!=0){
+            if(!panel.Ready)InterruptPanel("焦点已切换");
+            else if(InputSource.Current(panel.Handle)!=heldLayout)InterruptPanel("输入源已切换");
+            else if(retrying&&!panel.RetryHeld)StopPanelRetry();
+        }
         if(testing&&(!Online||!N.DefaultDesktop()||N.GetForegroundWindow()!=originalWindow))Reset("本地试说已中断",false);
-        if((gesture.Speaking||testing)&&
+        if(panel==null&&(gesture.Speaking||testing)&&
            (InputSource.Current(originalWindow)!=originalLayout||
             (output.Owned!=0&&InputSource.Current(N.GetForegroundWindow())!=heldLayout)))
             Reset("输入源变化，已取消",false);
@@ -91,14 +115,21 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
             if(gesture.Speaking&&panel==null&&(!StillSpeakingHere()||!N.DefaultDesktop()))Reset("离开原输入位置",false);
             if(panel!=null){
                 if(gesture.Speaking&&output.Owned==0&&now-panel.ShownAt>=70){
-                    // Explorer can take several UI turns to transfer foreground ownership.
-                    if(!panel.Ready&&now-panel.ShownAt<600&&source.Captured!=0&&
-                       (N.GetForegroundWindow()==panel.Original||N.GetForegroundWindow()==panel.Handle)){
-                        timer.Interval=20;return;
+                    // Resolve the chord before Show, then watch the editor's own layout.
+                    // Explorer's background layout is no longer the active input source.
+                    IntPtr foreground=N.GetForegroundWindow();
+                    if(foreground==panel.Handle&&!panel.Edit.Focused)panel.Edit.Focus();
+                    bool busy=panel.Edit.Composing||Access.Marked(panel.Edit.Handle)||N.Busy(activeChord.Primary);
+                    var decision=Capture.DecideStart(now-panel.ShownAt,source.Captured!=0,
+                        foreground==panel.Original||foreground==panel.Handle||foreground==IntPtr.Zero,panel.Ready,busy);
+                    if(decision==Capture.Start.Wait){timer.Interval=20;return;}
+                    if(decision==Capture.Start.Recover)InterruptPanel(busy?"按键占用或正在组字":"未获得听写焦点");
+                    else{
+                        heldLayout=InputSource.Current(panel.Handle);
+                        if(heldLayout!=0&&panel.Ready&&source.Captured!=0&&output.Begin(activeChord,cfg.Scan)){
+                            last="临时听写中";panel.Listening();RefreshTray();
+                        }else InterruptPanel("语音快捷键未启动");
                     }
-                    heldLayout=InputSource.Current(panel.Handle);
-                    if(panel.Ready&&!panel.Edit.Composing&&!Access.Marked(panel.Edit.Handle)&&source.Captured!=0&&output.Begin(activeChord,cfg.Scan)){last="临时听写中";panel.Listening();RefreshTray();}
-                    else Reset("听写框未获得焦点或按键被拒绝",true);
                 }
                 if(panel!=null&&panel.Waiting&&now-lastCheck>=85){lastCheck=now;panel.Check();}
             }
@@ -112,7 +143,7 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
         if(originalLayout!=s.T.Layout)return false;
         activeChord=cfg.Routes.Resolve(originalLayout);
         if(activeChord==null){last="当前输入源未配置按住说话键";return false;}
-        if(cfg.Shell&&s.T.Shell){var c=new Capture(s.T.Window);panel=c;c.Cancel=restore=>Reset("临时听写已取消",restore);c.Result=FinishPanel;
+        if(cfg.Shell&&s.T.Shell){var c=new Capture(s.T.Window);panel=c;c.Retry=RetryPanel;c.StopRetry=StopPanelRetry;c.Cancel=restore=>Reset("临时听写已取消",restore);c.Result=FinishPanel;
             source.Enabled=false;c.Show();
             if(N.GetForegroundWindow()==c.Original)N.SetForegroundWindow(c.Handle);
             if(N.GetForegroundWindow()==c.Handle)c.Edit.Focus();
@@ -130,8 +161,8 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
         ended++;
 #endif
         bool down=output.Owned!=0;bool ok=output.Release();speakingWindow=speakingFocus=IntPtr.Zero;
-        if(!ok){source.Enabled=false;releaseRetry=N.Now+100;last="释放被拒绝，错误 "+output.Error;Dismiss(false);}
-        else if(panel!=null){if(normal&&down&&panel.Ready){last="等待转写";panel.Finish();}else{Dismiss(normal);Apply();}}
+        if(!ok){source.Enabled=false;releaseRetry=N.Now+100;last="释放被拒绝，错误 "+output.Error;if(panel!=null)panel.Recover("按键释放受阻");}
+        else if(panel!=null){if(normal&&down&&panel.Ready){last="等待转写";panel.Finish();}else{last=down?"听写已中断":"尚未启动听写";panel.Recover(last);Apply();}}
         else last=normal?(gesture.Guard?"已释放，已隔离长按与尾随点击":"已释放，长按未补点击"):"已取消";
         RefreshTray();}
     public void Click(Stroke s){Point p;if(!Online||panel!=null||output.Dirty||source.Captured!=0||!N.GetCursorPos(out p))return;
