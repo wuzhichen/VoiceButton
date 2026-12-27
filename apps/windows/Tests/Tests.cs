@@ -5,6 +5,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using Role=System.Windows.Automation.ControlType;
 using Map=System.Collections.Generic.Dictionary<string,object>;
 namespace VoiceButton {
 // Isolate the production release path from mouse hooks, the desktop and personal settings.
@@ -63,6 +64,16 @@ internal class Tests:IEffects {
                 Check("tray menu bounds and check state "+(dark?"dark":"light"),row.Checked&&row.Width<=popup.Width&&row.Height>=row.Font.Height&&title.Width<=popup.Width);
             }
         }
+        Check("Pulse root file surface",Probe.PulseSurface("pulse","PulseMainWindow",true,Role.Window));
+        Check("Pulse only its own class",!Probe.PulseSurface("pulse","Other",true,Role.Window)&&!Probe.PulseSurface("other","PulseMainWindow",true,Role.Window));
+        Check("Pulse preserves editor and child focus",!Probe.PulseSurface("pulse","PulseMainWindow",true,Role.Edit)&&!Probe.PulseSurface("pulse","PulseMainWindow",false,Role.Pane));
+        Check("WebView blank document or pane",Probe.WebPanel(Role.Document,false)&&Probe.WebPanel(Role.Pane,false));
+        Check("WebView preserves input controls",!Probe.WebPanel(Role.Edit,false)&&!Probe.WebPanel(Role.ComboBox,false)&&!Probe.WebPanel(Role.Document,true));
+        var web=new Target{Valid=true,Edit=true,Selection=false,OverEditor=true,Layout=1,Id="same"};
+        var otherWeb=web.Copy();
+        Probe.SetWebRoute(web,Role.Edit,11);Probe.SetWebRoute(otherWeb,Role.Edit,12);
+        Check("WebView no Enter or cross-process match",!web.Shell&&!web.Editor&&!web.Same(otherWeb));
+        Check("WebView requires real child",!Probe.WebViewChild(IntPtr.Zero,IntPtr.Zero,11));
         Check("Explorer blank pane inside file view",Probe.FileSurface("CabinetWClass","DirectUIHWND",System.Windows.Automation.ControlType.Pane,true));
         Check("Explorer other pane excluded",!Probe.FileSurface("CabinetWClass","DirectUIHWND",System.Windows.Automation.ControlType.Pane,false));
         Check("Explorer address and rename excluded",!Probe.FileSurface("CabinetWClass","Edit",System.Windows.Automation.ControlType.Edit,true)&&!Probe.FileSurface("CabinetWClass","DirectUIHWND",System.Windows.Automation.ControlType.Edit,true));

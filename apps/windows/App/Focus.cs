@@ -78,6 +78,41 @@ internal sealed class Probe:IDisposable {
             if(N.Class(focus)=="SHELLDLL_DefView")return true;
         return false;
     }
+    internal static bool PulseSurface(string proc,string top,bool rootFocus,ControlType role){
+        return proc.Equals("pulse",StringComparison.OrdinalIgnoreCase)&&top=="PulseMainWindow"&&rootFocus&&
+            (role==ControlType.Window||role==ControlType.Pane||role==ControlType.Custom||FileRole(role));
+    }
+    internal static bool WebViewChild(IntPtr window,IntPtr focus,int childPid){
+        int pid;
+        if(focus==IntPtr.Zero||N.GetAncestor(focus,2)!=window||
+           N.GetWindowThreadProcessId(focus,out pid)==0||pid!=childPid)return false;
+        string cls=N.Class(focus);
+        if(cls!="Chrome_RenderWidgetHostHWND"&&cls!="Chrome_WidgetWin_1")return false;
+        using(var child=Process.GetProcessById(pid))
+            return child.ProcessName.Equals("msedgewebview2",StringComparison.OrdinalIgnoreCase)&&Access.Ordinary(pid);
+    }
+    // A WebView2 element can be virtual. Walk only its ancestors on the UIA worker,
+    // and require a real browser child HWND rooted in the foreground application.
+    internal static bool EmbeddedBrowser(AutomationElement element,IntPtr window,IntPtr focus,int pid){
+        if(WebViewChild(window,focus,pid))return true;
+        for(int depth=0;element!=null&&depth<32;depth++){
+            var info=element.Current;
+            if(info.ProcessId!=pid)return false;
+            if(info.NativeWindowHandle!=0&&WebViewChild(window,new IntPtr(info.NativeWindowHandle),pid))return true;
+            element=TreeWalker.RawViewWalker.GetParent(element);
+        }
+        return false;
+    }
+    internal static bool WebPanel(ControlType role,bool writable){
+        return !writable&&role!=ControlType.Edit&&role!=ControlType.ComboBox&&
+            (role==ControlType.Document||role==ControlType.Pane||role==ControlType.Group||
+             role==ControlType.Custom||role==ControlType.Text||FileRole(role));
+    }
+    internal static void SetWebRoute(Target t,ControlType role,int pid){
+        // A child-process editor may dictate in place, but never qualifies for Enter.
+        t.Shell=WebPanel(role,t.Edit);t.Edit=false;t.Selection=true;
+        t.Id="webview:"+pid+":"+t.Id;
+    }
     void Inspect(View v){
         var t=v.T;t.Revision=Revision;t.Window=N.GetForegroundWindow();t.Layout=InputSource.Current(t.Window);if(t.Window==IntPtr.Zero||!N.DefaultDesktop())return;
         t.Focus=N.Focus(t.Window,out t.Pid);if(t.Focus==IntPtr.Zero||!N.IsWindowEnabled(t.Focus))return;
@@ -90,16 +125,21 @@ internal sealed class Probe:IDisposable {
         bool native=NativeEdit(fc);int style=native?N.GetWindowLong(t.Focus,-16):0;
         if((style&0x20)!=0){v.Why="密码框，原样放行";return;}
         AutomationElement e=AutomationElement.FocusedElement;if(e==null)return;
-        var a=e.Current;if(a.ProcessId!=t.Pid||!a.IsEnabled||a.IsPassword){v.Why="非活动或敏感控件";return;}
+        var a=e.Current;if(!a.IsEnabled||a.IsPassword){v.Why="非活动或敏感控件";return;}
         var role=a.ControlType; bool textRole=role==ControlType.Edit||role==ControlType.Document;
+        bool embedded=a.ProcessId!=t.Pid;
+        if(embedded&&(!a.HasKeyboardFocus||!EmbeddedBrowser(e,t.Window,t.Focus,a.ProcessId))){
+            v.Why="无法确认嵌入窗口归属";return;
+        }
+        bool pulse=!embedded&&PulseSurface(proc,top,t.Focus==t.Window,role);
         bool inView=explorer&&InFileView(t.Focus,t.Window);
-        t.Shell=explorer&&FileSurface(top,fc,role,inView);
-        if(!a.HasKeyboardFocus&&!(t.Shell&&inView)){v.Why="未确认键盘焦点";return;}
+        t.Shell=pulse||explorer&&FileSurface(top,fc,role,inView);
+        if(!a.HasKeyboardFocus&&!pulse&&!(t.Shell&&inView)){v.Why="未确认键盘焦点";return;}
         // Explorer can move UIA focus between the list and its blank pane during a hold.
         // Keep a stable identity only for this non-editable surface. Never allow Enter here.
         if(t.Shell){
-            t.Id="shell-view";t.Voice=true;t.Compose=Composing(t.Focus);
-            t.Valid=Matches(t)&&Rules.Fresh(N.Now,v.Start);v.Why="文件区域";return;
+            t.Id=pulse?"pulse-view":"shell-view";t.Voice=true;t.Compose=Composing(t.Focus);
+            t.Valid=Matches(t)&&Rules.Fresh(N.Now,v.Start);v.Why=pulse?"Pulse 文件区域":"文件区域";return;
         }
         var rid=e.GetRuntimeId();if(rid==null||rid.Length==0)return;t.Id=String.Join(".",rid);
         var r=a.BoundingRectangle;if(!r.IsEmpty&&!Double.IsInfinity(r.Width)&&!Double.IsNaN(r.Left))v.Rect=Rectangle.FromLTRB((int)Math.Floor(r.Left),(int)Math.Floor(r.Top),(int)Math.Ceiling(r.Right),(int)Math.Ceiling(r.Bottom));
@@ -116,12 +156,13 @@ internal sealed class Probe:IDisposable {
             }
         }
         t.Edit=Rules.Writable(a.IsEnabled,a.IsKeyboardFocusable&&a.HasKeyboardFocus,a.IsPassword,textRole,ro,tr);
+        if(embedded)SetWebRoute(t,role,a.ProcessId);
         if(explorer&&!t.Edit){v.Why="资源管理器焦点不明，原样放行";return;}
-        // Non-editable locations (including web documents) use only the configured native IME shortcut.
+        // Other non-editable locations use only the configured native IME shortcut.
         t.Voice=t.Edit||!explorer&&!local;
         t.Compose=Composing(t.Focus);
         if(t.Revision!=Revision||!Matches(t)||!Rules.Fresh(N.Now,v.Start))return;
-        t.Valid=true;v.Why=t.Compose?"IME 组字中":t.Edit?(t.Selection?"选区存在或未知，禁用回车":"可编辑焦点"):"非编辑区域";
+        t.Valid=true;v.Why=embedded?(t.Shell?"WebView2 临时听写":"WebView2 仅语音"):t.Compose?"IME 组字中":t.Edit?(t.Selection?"选区存在或未知，禁用回车":"可编辑焦点"):"非编辑区域";
     }
     public bool Matches(Target t){int pid;return t!=null && t.Window!=IntPtr.Zero&&t.Window==N.GetForegroundWindow() && t.Layout==InputSource.Current(t.Window) && t.Revision==Revision && N.Focus(t.Window,out pid)==t.Focus&&pid==t.Pid;}
     public Target Current(Point pt,int key){var v=last;var f=v.T.Copy();if(!f.Valid||!Rules.Fresh(N.Now,v.Start)||!Matches(f))f.Valid=false;
