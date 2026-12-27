@@ -46,6 +46,15 @@ internal class Tests:IEffects {
     static Signal Sig(SignalType t,long at,int dev){return new Signal{Type=t,At=at,Device=dev};}
     static void Extra(string dir){
         Check("x64 INPUT / RAWINPUT / header / mouse hook layout",N.Size==40&&Marshal.SizeOf(typeof(N.Raw))==48&&N.HeadSize==24&&Marshal.SizeOf(typeof(N.MouseLL))==32);
+        Check("record sided modifier",Recorder.Physical(18,1L<<24)==165&&Recorder.Physical(17,0)==162&&Recorder.Physical(16,0x360000)==161);
+        Shortcut recorded;var rec=new Recorder();
+        Check("recorder waits for all ups and ignores repeats",!rec.Edge(163,true,out recorded)&&!rec.Edge(119,true,out recorded)&&!rec.Edge(119,true,out recorded)&&!rec.Edge(119,false,out recorded)&&rec.Edge(163,false,out recorded)&&recorded.ToString()=="右 Ctrl + F8");
+        Check("escape cancels recording",new Recorder().Edge(27,true,out recorded)&&recorded==null);
+        using(var form=new VoiceSettings(new Routing{Legacy=165},0,()=>{},(c,e)=>false,()=>true,r=>false))
+        using(var access=new Permissions(()=>false,()=>true,()=>false,()=>{},()=>{}))
+        using(var panel=new Capture(IntPtr.Zero)){
+            Check("offline forms and sample editors",form.Controls.Count>=18&&access.Controls.Count>=10&&panel.Edit.Multiline);
+        }
         var d=N.Key(165,true,true);var u=N.Key(165,false,true);
         Check("E0 38 one down + up",d.u.k.scan==0x38&&d.u.k.vk==0&&d.u.k.flags==9&&u.u.k.flags==11&&u.u.k.extra==N.Tag);
         Check("VK_RMENU fallback",N.Key(165,true,false).u.k.vk==165&&N.Key(165,true,false).u.k.flags==1);

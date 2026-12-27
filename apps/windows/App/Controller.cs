@@ -46,7 +46,7 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
         while(source.Queue.TryDequeue(out s)){
             if(s.Type==SignalType.Ready){Apply();continue;}
             if(s.Generation!=source.CurrentGeneration)continue;
-            if(s.Type==SignalType.Removed){if(gesture.Active||matcher.Pending||gesture.Device==s.Device||verify!=null)Reset("设备断开，已重置",false);else matcher.Clear();continue;}
+            if(s.Type==SignalType.Removed){if(testing||gesture.Active||matcher.Pending||gesture.Device==s.Device||verify!=null)Reset("设备断开，已重置",false);else matcher.Clear();continue;}
             if(!Online)continue;
             if(s.Type==SignalType.Focus){
                 if(panel!=null){if(!panel.Manual&&N.Now-panel.ShownAt>100&&!panel.Ready)Reset("已切换窗口",false);continue;}
@@ -64,6 +64,7 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
     void Pump(){if(exiting||resetting)return;long now=N.Now;
         if(output.Dirty&&!testing&&!gesture.Speaking&&now>=releaseRetry){releaseRetry=now+200;if(output.Release()){last="按键已释放";Apply();}}
         if(!gesture.Speaking&&!testing)source.Key=CurrentKey;
+        if(testing&&(!Online||!N.DefaultDesktop()||N.GetForegroundWindow()!=originalWindow))Reset("本地试说已中断",false);
         if((gesture.Speaking||testing)&&
            (InputSource.Current(originalWindow)!=originalLayout||
             (output.Owned!=0&&InputSource.Current(N.GetForegroundWindow())!=heldLayout)))
@@ -150,6 +151,7 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
         "已发送一次普通 Enter":"回车未成功，错误 "+output.Error;}
     public void Emergency(){if(!exiting){paused=true;Reset("异常已暂停，请重新检测",false);}}
     public void Quit(){if(exiting)return;exiting=true;timer.Stop();Reset("退出",false);source.Dispose();probe.Dispose();if(diag!=null&&!diag.IsDisposed)diag.Close();
+        if(settings!=null&&!settings.IsDisposed)settings.Close();if(access!=null&&!access.IsDisposed)access.Close();
         for(int i=0;i<3&&output.Dirty;i++)output.Release();tray.Visible=false;tray.Dispose();menu.Dispose();baseIcon.Dispose();pauseIcon.Dispose();liveIcon.Dispose();sink.Dispose();timer.Dispose();ExitThread();}
 }
 }
