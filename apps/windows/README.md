@@ -1,8 +1,8 @@
-# VoiceButton Windows · 开发分支
+# VoiceButton Windows 1.1.0 · x64
 
 按住滚轮说话，松开停止。按 macOS 0.2.1 基准迁移，基于 WinForms / Win32 的 Windows x64 托盘实现，不是录音器或语音识别引擎。
 
-先解压，再双击 VoiceButton.exe。右下角托盘（可能在隐藏图标里）显示单色鼠标图标。首次打开显示本机诊断，以后左键点图标或再开一次程序即可找回。右键打开设置，退出即停止。
+下载 [VoiceButton.exe](../../releases/windows/1.1.0/VoiceButton.exe)，可用 [SHA256SUMS](../../releases/windows/1.1.0/SHA256SUMS) 核对文件。升级前先在旧版关闭已启用的登录启动，从托盘正常退出，再双击新文件。右下角托盘（可能在隐藏图标里）显示单色鼠标图标。首次打开显示本机诊断，以后左键点图标或再开一次程序即可找回。右键打开设置，退出即停止。
 
 1. 托盘右键 →「语音工具与快捷键…」，按下方说明选择方案。微信输入法 → 设置 → 语音输入 →「按住说话」，默认右 Alt；不要选成单击切换。需要在其他输入法下使用时，检查微信的「快捷键全局生效」。
 2. 在本地练习框里先手按右 Alt 说一句再松手。然后把指针放回框内，按住滚轮超过 180 毫秒说另一句，松手停。语音由微信输入法转写，本程序不录音。
@@ -24,15 +24,15 @@
 - 在「本地试说」按住测试，松手停止，最长 15 秒。常规鼠标听写没有这个时限。试说不发 Enter，关闭窗口时清空。保存时只更新当前方案，取消不写入。
 - 「权限检查」显示监听注册状态。语音工具的授权、高权限窗口和实际转写需另外验证。听写时托盘显示三柱波形，系统关闭动画时保持首帧。
 
-本分支未发布，现有发行包仍为 1.0.0。见[迁移验证记录](../../docs/windows/MacParity-021.md)。
+1.1.0 增加三种快捷键模式、录制与本地试说，更新了托盘菜单、深浅色主题和临时听写框。见[本次验证与回退说明](../../docs/windows/TestReport-1.1.0.md)。
 
 ## 用源码重建
 
 在仓库的 apps/windows 目录运行 PowerShell，执行以下命令。无需下载 NuGet 包。
 
 ~~~powershell
-.\build.ps1 -Test -DesktopTest
+.\build.ps1 -Test -DesktopTest -Isolated
 .\build.ps1 -Observer
 ~~~
 
-只交付 build\VoiceButton.exe。其余程序是隔离测试工具，不要当常驻版本使用。参见 [开发文档](../../docs/windows/Development.md) 和 [实测报告](../../docs/windows/TestReport-1.0.0.md)。
+上述隔离构建只交付 `build\isolated\VoiceButton.exe`。其余程序是测试工具，不要当常驻版本使用。参见[开发文档](../../docs/windows/Development.md)。

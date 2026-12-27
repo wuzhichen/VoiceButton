@@ -1,4 +1,12 @@
-# VoiceButton Windows 1.0.0 · 开发交接
+# VoiceButton Windows · 开发交接
+
+## 1.1.0 · 当前构建
+
+以 macOS 0.2.1 为产品基准。参见[使用说明](../../apps/windows/README.md)、[快捷键与界面迁移](MacParity-021.md)、[托盘菜单](TrayMenu.md)、[第三方应用路由](AppCapture.md)和[听写框恢复](CaptureLifetime.md)。
+
+在仓库根执行 `.\apps\windows\build.ps1 -Test -DesktopTest -Isolated`。若已有实例使用 `build\isolated`，请改用独立源码目录。离线测试工具不归档，仅交付 [1.1.0 成品和校验值](../../releases/windows/1.1.0/)。构建结果、未测范围与回退见[验证记录](TestReport-1.1.0.md)。
+
+## 以下为 1.0.0 历史交接记录
 
 目标：Windows 11 x64。以 Mac 0.1.1 的操作习惯为基线，使用 Windows 原生桌面 API 重新实现。它只触发已配置的微信输入法，不获取音频、不做转写、不联网。运行与编译均不需要管理员权限、后台脚本、驱动安装或用户账号。
 

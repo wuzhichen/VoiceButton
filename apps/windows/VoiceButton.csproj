@@ -9,6 +9,9 @@
     <ApplicationIcon>Assets\VoiceButton.ico</ApplicationIcon><ApplicationManifest>app.manifest</ApplicationManifest>
     <OutputPath>bin\$(Configuration)\</OutputPath><Optimize>true</Optimize><LangVersion>5</LangVersion><CodePage>65001</CodePage>
     <StartupObject>VoiceButton.Program</StartupObject>
+    <Version>1.1.0</Version>
+    <AssemblyVersion>$(Version).0</AssemblyVersion>
+    <FileVersion>$(Version).0</FileVersion>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="System"/><Reference Include="System.Drawing"/><Reference Include="System.Core"/><Reference Include="System.Windows.Forms"/>
