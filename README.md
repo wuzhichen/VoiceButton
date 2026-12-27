@@ -35,7 +35,7 @@ macOS 使用 Swift / AppKit，Windows 使用 C# / WinForms 和 Win32。两端以
 从 1.1.0 起，两端统一版本号，均支持纯快捷键、自动跟随输入法、固定语音工具、快捷键录制与本地试说。Windows 按键盘布局跟随，共用布局的输入法会共用设置。
 
 - [Mac 源码与构建](apps/macos/README.md) · [Mac 验证记录](docs/macos/README.md) · [双端验收清单](docs/parity.md)
-- [Windows 使用说明](apps/windows/README.md) · [Windows 构建](docs/windows/Development.md) · [验证记录](docs/windows/) · [迁移记录](docs/windows/MacParity-021.md) · [菜单与主题验证](docs/windows/TrayMenu.md) · [第三方应用听写](docs/windows/AppCapture.md)
+- [Windows 使用说明](apps/windows/README.md) · [Windows 构建](docs/windows/Development.md) · [验证记录](docs/windows/TestReport-1.1.0.md) · [迁移记录](docs/windows/MacParity-021.md) · [菜单与主题验证](docs/windows/TrayMenu.md) · [第三方应用听写](docs/windows/AppCapture.md)
 - [20 个共享手势场景](shared/tests/GestureVectors.json) · [协作约定](AGENTS.md)
 
 <details>

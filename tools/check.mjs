@@ -149,7 +149,10 @@ if(process.argv.includes('--release')){
   assert.ok(version,'Missing macOS release version');
   includes(main,'object(forInfoDictionaryKey: "CFBundleShortVersionString")');
   includes(menu,`const string Version="${version}"`);
-  for(const field of ['AssemblyVersion','AssemblyFileVersion']) includes(menu,`${field}("${version}.0")`);
+  for(const field of ['AssemblyVersion','AssemblyFileVersion']) includes(menu,`${field}(VoiceButton.Program.Version + ".0")`);
+  includes(menu,'AssemblyInformationalVersion(VoiceButton.Program.Version)');
+  includes(text('apps/windows/VoiceButton.csproj'),`<Version>${version}</Version>`);
+  includes(text('apps/windows/app.manifest'),`<assemblyIdentity version="${version}.0"`);
   const readme=text('README.md');
   for(const [platform,asset] of [['windows','VoiceButton.exe'],['macos',`VoiceButton-macOS-${version}-arm64.zip`]]){
     const base=`releases/${platform}/${version}/`;
