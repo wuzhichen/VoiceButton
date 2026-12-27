@@ -1,43 +1,59 @@
-<img src="shared/design/VoiceButton.svg" width="68" alt="VoiceButton">
+<p align="center">
+  <img src="https://github.com/wuzhichen/VoiceButton/raw/3e51b8f629d085cedffa81ce9bf763fb2471c77e/shared/design/VoiceButton.svg" width="104" height="104" alt="VoiceButton 鼠标与声波图标">
+</p>
+<h1 align="center">VoiceButton</h1>
+<p align="center"><strong>按住鼠标中键说话，松开成文。</strong></p>
+<p align="center">适用于 macOS 和 Windows 的原生鼠标语音输入工具</p>
 
-# VoiceButton
+VoiceButton 把鼠标中键映射成输入法的「按住说话」快捷键。把光标放在想输入的位置，就能直接开口，不用把手移回键盘。你也可以改用鼠标侧键。
 
-按住鼠标滚轮说话，松开成文。短按保留原生点击，同一编辑框内双击触发一次普通 Enter。转写由微信输入法负责。VoiceButton 不录音、不上传输入内容。
+## 下载与设置
 
-**一个产品、两套原生实现。** 在两台机器的 T3 Code 中都打开仓库根目录。当前已导入实测的 Windows 1.0.0；macOS 的最新源码及可运行包待 Mac 端接入，未把旧交接快照当正式版。
+| 平台 | 安装包 | 首次设置 |
+| :--- | :--- | :--- |
+| macOS 13+ · Apple 芯片 | [0.2.1 · ZIP](https://github.com/wuzhichen/VoiceButton/raw/3e51b8f629d085cedffa81ce9bf763fb2471c77e/releases/macos/0.2.1/VoiceButton-macOS-0.2.1-arm64.zip) | 开启辅助功能和输入监控，在菜单栏选择「语音工具与快捷键」，默认右 Option。[使用说明](https://github.com/wuzhichen/VoiceButton/blob/3e51b8f629d085cedffa81ce9bf763fb2471c77e/apps/macos/Usage.md) |
+| Windows 10/11 · x64 | [1.0.0 · EXE](https://github.com/wuzhichen/VoiceButton/raw/main/releases/windows/1.0.0/VoiceButton.exe) | 在微信输入法里把「按住说话」设为右 Alt，右键托盘图标调整设置。[使用说明](apps/windows/README.md) |
 
-## 运行与开发
+Mac 版为本地签名，未经 Apple 公证。Windows 版需要 .NET Framework 4.8 或更高版本，未经商业代码签名。
 
-- **Windows x64**：[下载可运行 EXE](releases/windows/1.0.0/VoiceButton.exe) · [使用说明](apps/windows/README.md) · [开发说明](docs/windows/Development.md) · [实机记录](docs/windows/TestReport-1.0.0.md)。依赖 Windows 上的 .NET Framework 4.8+，无需管理员权限。托盘右键设置或退出。双击可能提交消息，只在本地练习框测试。
-- **macOS**：[从这里接入](apps/macos/README.md) · [Mac 成品目录](releases/macos/)。不得把未签名或未经验证的构建标为已公证。
-- **两端共用**：[行为参数](shared/behavior.json) · [20 组手势测试](shared/tests/GestureVectors.json) · [视觉源数据](shared/design/tokens.json) · [一致性验收](docs/parity.md) · [Agent 规则](AGENTS.md)。
+## 三种操作
+
+- **长按**：默认按住 180 毫秒开始听写，松开结束，不补点击或回车。
+- **短按**：保留原来的鼠标点击。
+- **双击**：在同一可编辑文本框内触发一次 Enter。聊天软件可能直接发送消息，建议先在本地练习框测试，也可在菜单中关闭。
+
+**隐私**：VoiceButton 不录音、不上传输入内容。转写由你选择的输入法或听写软件完成，是否联网取决于该工具。
+
+## 双端开发
+
+macOS 使用 Swift / AppKit，Windows 使用 C# / WinForms 和 Win32。两端以 [Mac 0.2.1 的图标](https://github.com/wuzhichen/VoiceButton/blob/3e51b8f629d085cedffa81ce9bf763fb2471c77e/shared/design/VoiceButton.svg)、[界面参数](https://github.com/wuzhichen/VoiceButton/blob/3e51b8f629d085cedffa81ce9bf763fb2471c77e/shared/design/tokens.json) 和 [交互规范](shared/behavior.json) 为准。Windows 1.0.0 仍保留原版界面。
+
+- [Mac 源码与构建](https://github.com/wuzhichen/VoiceButton/blob/3e51b8f629d085cedffa81ce9bf763fb2471c77e/apps/macos/README.md) · [Mac 验证记录](https://github.com/wuzhichen/VoiceButton/blob/3e51b8f629d085cedffa81ce9bf763fb2471c77e/docs/macos/README.md) · [双端验收清单](https://github.com/wuzhichen/VoiceButton/blob/3e51b8f629d085cedffa81ce9bf763fb2471c77e/docs/parity.md)
+- [Windows 构建](docs/windows/Development.md) · [Windows 实机记录](docs/windows/TestReport-1.0.0.md) · [Windows 适配分支](https://github.com/wuzhichen/VoiceButton/tree/win/mac-parity-021)
+- [20 个共享手势场景](shared/tests/GestureVectors.json) · [协作约定](https://github.com/wuzhichen/VoiceButton/blob/3e51b8f629d085cedffa81ce9bf763fb2471c77e/AGENTS.md)
+
+<details>
+<summary>在仓库根目录构建与检查</summary>
+
+Mac 版请先检出 [包含 macOS 0.2.1 的代码](https://github.com/wuzhichen/VoiceButton/tree/3e51b8f629d085cedffa81ce9bf763fb2471c77e)。
+
+~~~sh
+bash apps/macos/test.sh
+~~~
+
+Windows 使用 PowerShell：
 
 ~~~powershell
-# 在 Windows 仓库根目录编译并运行 20 个共享场景和 35 个额外检查
 .\apps\windows\build.ps1 -Test -DesktopTest
-# 首次查看诊断；不会安装服务
 .\apps\windows\build\VoiceButton.exe --diagnose
 ~~~
 
+两端均可使用 Node.js 18+ 检查资源和版本包，无需安装依赖：
+
 ~~~sh
-# 双端，Node.js 18+，无需 npm install；普通 Windows 编译不依赖 Node
 node tools/icons.mjs --check
 node tools/check.mjs
 ~~~
 
-## 目录
-
-~~~text
-apps/windows/       WinForms、Win32、项目、测试和构建脚本
-apps/macos/         Mac 原生工程接入点
-shared/design/      Windows 原图标、SVG 参考与共用视觉参数
-shared/tests/       平台无关的输入场景与预期
-shared/behavior.json 统一阈值、保护策略和系统键映射
-docs/               一致性验收、两端开发与测试记录
-releases/           按平台和版本归档可运行成品及校验和
-tools/              无第三方依赖的图标生成与一致性检查
-~~~
-
-## 两机协作
-
-每台机器独立克隆，不同步 .git 或构建目录。先同步 main，再分别开 win/、mac/、shared/ 任务分支。跨端改动保持体验和视觉一致，接入时对照两端现有图标。发版前在各自系统上构建、实测并记录，不能以另一端的通过结果代替。详见 [AGENTS.md](AGENTS.md)。
+每台机器独立克隆，分别构建和实测，不同步 .git 或构建目录。
+</details>
