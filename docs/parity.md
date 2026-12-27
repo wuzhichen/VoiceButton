@@ -15,7 +15,7 @@
 
 ## 1.1.0：已实现与待验项
 
-两端统一使用 1.1.0，设计参考仍为 macOS 0.2.1。发行验证见 [macOS](macos/README.md) 和 [Windows](windows/)。以下开发记录保留各阶段的实测范围。
+两端统一使用 1.1.0。下列项目记录平台差异和仍需实机验证的行为。
 
 1. 新版 ICO 由 Windows [生成脚本](../apps/windows/Assets/MakeIcon.ps1) 读取共享参数和 SVG 制作。`tools/check.mjs` 检查构建引用、ICO 校验值和四态托盘；`tools/icons.mjs --check` 保留 1.0.0 图标回归。深浅背景、高 DPI 和减弱动态仍需实测。
 2. 菜单与设置已支持三种模式、窗口内录制及本地试说。Windows 按键盘布局（HKL）跟随输入源，共用布局的输入法共用配置。微信、豆包的建议键来自预设，未读取实际快捷键。需用真实输入法核对切换、冲突和松键。保留诊断与练习、扫描码和重置功能。
@@ -30,8 +30,10 @@
 
 ## 当前状态
 
-- Windows：开发版 `c641903` 通过 20 个共享场景和 81 个额外检查。`-DesktopTest` 仅编译桌面工具；[第三方应用听写记录](windows/AppCapture.md)另有 Lab 和 Pipeline 离线运行结果。WebView2 非编辑区域和 Pulse 文件区复用资源管理器听写开关，跨进程控件禁用双击回车。Pulse 未公开的自绘编辑器可能被误判为文件区，真实听写与自动复制待验。参见[听写框激活与恢复](windows/CaptureLifetime.md)、[菜单与主题](windows/TrayMenu.md)、[初版迁移](windows/MacParity-021.md)。[原版 1.0.0 实测](windows/TestReport-1.0.0.md)只适用于原发行包。
-- macOS：0.2.1 已接入，见 [验证记录](macos/README.md)。尚无双端实机对照截图，不能据此判定已统一。
+- [Windows 1.1.0](windows/TestReport-1.1.0.md)：20 个共享场景、81 个专项检查和 Lab、Pipeline 离线测试通过。WebView2 非编辑区域和 Pulse 文件区复用资源管理器听写开关，跨进程控件禁用双击回车。Pulse 未公开的自绘编辑器可能被误判为文件区，真实听写与自动复制待验。
+- [macOS 1.1.0](macos/README.md)：9 组原生自检和 20 个共享模拟场景通过，权限重授、物理鼠标与真实输入法仍需实测。
+
+尚无双端实机对照截图。各阶段的验证范围见[历史开发记录](archive/README.md)。
 
 ## Windows 标题栏配色
 

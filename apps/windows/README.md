@@ -1,6 +1,6 @@
 # VoiceButton Windows 1.1.0 · x64
 
-按住滚轮说话，松开停止。按 macOS 0.2.1 基准迁移，基于 WinForms / Win32 的 Windows x64 托盘实现，不是录音器或语音识别引擎。
+按住鼠标滚轮说话，松开停止。请先在输入法或听写软件中启用「按住说话」，再将 VoiceButton 设为相同的快捷键。
 
 下载 [VoiceButton.exe](../../releases/windows/1.1.0/VoiceButton.exe)，可用 [SHA256SUMS](../../releases/windows/1.1.0/SHA256SUMS) 核对文件。升级前先在旧版关闭已启用的登录启动，从托盘正常退出，再双击新文件。右下角托盘（可能在隐藏图标里）显示单色鼠标图标。首次打开显示本机诊断，以后左键点图标或再开一次程序即可找回。右键打开设置，退出即停止。
 
@@ -26,13 +26,4 @@
 
 1.1.0 增加三种快捷键模式、录制与本地试说，更新了托盘菜单、深浅色主题和临时听写框。见[本次验证与回退说明](../../docs/windows/TestReport-1.1.0.md)。
 
-## 用源码重建
-
-在仓库的 apps/windows 目录运行 PowerShell，执行以下命令。无需下载 NuGet 包。
-
-~~~powershell
-.\build.ps1 -Test -DesktopTest -Isolated
-.\build.ps1 -Observer
-~~~
-
-上述隔离构建只交付 `build\isolated\VoiceButton.exe`。其余程序是测试工具，不要当常驻版本使用。参见[开发文档](../../docs/windows/Development.md)。
+开发者请参见[构建与测试](../../docs/windows/Development.md)。

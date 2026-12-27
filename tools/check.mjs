@@ -41,7 +41,7 @@ includes(text('apps/windows/build.ps1'),'/win32icon:$root\\'+ico);
 includes(text('apps/windows/VoiceButton.csproj'),'<ApplicationIcon>'+ico+'</ApplicationIcon>');
 const generator=text('apps/windows/Assets/MakeIcon.ps1');
 for(const input of ['tokens.json','$art.asset','$svg.svg.rect']) includes(generator,input);
-// Pin the reproducible Windows export recorded in docs/windows/MacParity-021.md.
+// Pin the reproducible Windows export recorded in docs/archive/windows/MacParity-021.md.
 assert.equal(createHash('sha256').update(readFileSync(file('apps/windows/Assets/VoiceButton.ico'))).digest('hex'),
   'e3233ff8c8ba1456a5d822f655efc5a28120e0751d8ecbb8e5af3550c18051ec','Windows ICO changed; verify the export');
 includes(text('apps/windows/build.ps1'),'$shared\\tests\\GestureVectors.json');
