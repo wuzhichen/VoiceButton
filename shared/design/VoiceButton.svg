@@ -1,5 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="128" height="128">
-  <defs><linearGradient id="a" x2="0" y2="1"><stop stop-color="#0bb09e"/><stop offset="1" stop-color="#0b7d6e"/></linearGradient></defs>
-  <rect x="0.35" y="0.35" width="31.3" height="31.3" rx="8.65" fill="url(#a)"/>
-  <path d="M6 14.6V17.4 M11 10.6V21.4 M16 7.6V24.4 M21 11.6V20.4 M26 15.1V16.9" stroke="#f6fffb" stroke-width="3.26" stroke-linecap="round"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128"><title>VoiceButton</title><rect width="128" height="128" rx="30" fill="#f8faf9"/><rect x="31" y="17" width="66" height="94" rx="33" fill="none" stroke="#151b1d" stroke-width="7"/><path d="M64 18V30" stroke="#151b1d" stroke-width="6"/><path d="M44 49v6m10-13v20m10-28v36m10-28v20m10-13v6" stroke="#12bfa6" stroke-width="6.5" stroke-linecap="round"/></svg>

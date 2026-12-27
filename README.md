@@ -2,14 +2,14 @@
 
 # VoiceButton
 
-按住鼠标滚轮说话，松开成文。短按保留原生点击，同一编辑框内双击触发一次普通 Enter。转写由微信输入法负责。VoiceButton 不录音、不上传输入内容。
+按住鼠标滚轮说话，松开成文。短按保留原生点击，同一编辑框内双击触发一次普通 Enter。转写由外部输入法或语音工具负责。VoiceButton 不录音、不上传输入内容。
 
-**一个产品、两套原生实现。** 在两台机器的 T3 Code 中都打开仓库根目录。当前已导入实测的 Windows 1.0.0；macOS 的最新源码及可运行包待 Mac 端接入，未把旧交接快照当正式版。
+**一个产品、两套原生实现。** 在两台机器的 T3 Code 中都打开仓库根目录。已导入 Windows 1.0.0 和 macOS 0.2.1。**后续两端界面、交互、文案及图标以 Mac 0.2.1 为准**。Windows 当前仍保留原版，迁移清单见 [双端验收](docs/parity.md)。
 
 ## 运行与开发
 
 - **Windows x64**：[下载可运行 EXE](releases/windows/1.0.0/VoiceButton.exe) · [使用说明](apps/windows/README.md) · [开发说明](docs/windows/Development.md) · [实机记录](docs/windows/TestReport-1.0.0.md)。依赖 Windows 上的 .NET Framework 4.8+，无需管理员权限。托盘右键设置或退出。双击可能提交消息，只在本地练习框测试。
-- **macOS**：[从这里接入](apps/macos/README.md) · [Mac 成品目录](releases/macos/)。不得把未签名或未经验证的构建标为已公证。
+- **macOS**：[Apple 芯片 0.2.1](releases/macos/0.2.1/VoiceButton-macOS-0.2.1-arm64.zip) · [构建与使用](apps/macos/README.md) · [验证记录](docs/macos/README.md)。macOS 13+，本地 ad hoc 签名，未经公证。
 - **两端共用**：[行为参数](shared/behavior.json) · [20 组手势测试](shared/tests/GestureVectors.json) · [视觉源数据](shared/design/tokens.json) · [一致性验收](docs/parity.md) · [Agent 规则](AGENTS.md)。
 
 ~~~powershell
@@ -20,6 +20,9 @@
 ~~~
 
 ~~~sh
+# 仅 Mac：编译、自检并运行共享手势用例
+bash apps/macos/test.sh
+
 # 双端，Node.js 18+，无需 npm install；普通 Windows 编译不依赖 Node
 node tools/icons.mjs --check
 node tools/check.mjs
@@ -29,8 +32,8 @@ node tools/check.mjs
 
 ~~~text
 apps/windows/       WinForms、Win32、项目、测试和构建脚本
-apps/macos/         Mac 原生工程接入点
-shared/design/      Windows 原图标、SVG 参考与共用视觉参数
+apps/macos/         Swift / AppKit、图标、测试和构建脚本
+shared/design/      Mac 基准 SVG、统一视觉参数、Windows 1.0.0 原始资源
 shared/tests/       平台无关的输入场景与预期
 shared/behavior.json 统一阈值、保护策略和系统键映射
 docs/               一致性验收、两端开发与测试记录
@@ -40,4 +43,4 @@ tools/              无第三方依赖的图标生成与一致性检查
 
 ## 两机协作
 
-每台机器独立克隆，不同步 .git 或构建目录。先同步 main，再分别开 win/、mac/、shared/ 任务分支。跨端改动保持体验和视觉一致，接入时对照两端现有图标。发版前在各自系统上构建、实测并记录，不能以另一端的通过结果代替。详见 [AGENTS.md](AGENTS.md)。
+每台机器独立克隆，不同步 .git 或构建目录。先同步 main，再分别开 win/、mac/、shared/ 任务分支。跨端改动保持体验和视觉一致，以 Mac 版作为设计参照。发版前在各自系统上构建、实测并记录，不能以另一端的通过结果代替。详见 [AGENTS.md](AGENTS.md)。

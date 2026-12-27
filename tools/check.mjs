@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 const file = name => new URL('../'+name,import.meta.url);
 const text = name => readFileSync(file(name),'utf8');
 const read = name => JSON.parse(text(name));
-const ui=read('shared/design/tokens.json'), rules=read('shared/behavior.json');
+const target=read('shared/design/tokens.json');
+const ui=read('shared/design/windows-1.0.0.json'), rules=read('shared/behavior.json');
 const {cases,defaults}=read('shared/tests/GestureVectors.json');
 const cs=name=>text('apps/windows/App/'+name+'.cs');
 const menu=cs('Program'), diag=cs('Diagnostics'), capture=cs('Capture'), engine=cs('Gesture'), config=cs('Settings');
@@ -59,6 +60,38 @@ for(const state of ['paused','speaking']){
   includes(menu,'FromArgb('+rgb.join(',')+')');
 }
 console.log('OK: '+cases.length+' shared cases, Windows menu/labels/layout/colors, gesture defaults.');
+// The current product design and the frozen Windows implementation are distinct.
+const swift = name => text('apps/macos/'+name+'.swift');
+const main = swift('main'), settings = swift('VoiceSettings'), access = swift('Permissions'), art = swift('IconArt');
+assert.equal(target.appName,rules.product);
+const svg = text('shared/design/'+target.icon.asset);
+assert.equal(svg,text('apps/macos/VoiceButton-Icon.svg'),'Mac SVG and product master differ');
+for(const color of [target.icon.background,target.icon.ink,target.icon.wave]) includes(svg,color.toLowerCase());
+includes(svg,'viewBox="0 0 '+target.icon.canvas+' '+target.icon.canvas+'"');
+includes(art,'['+target.icon.halfHeights.join(',')+'].enumerated()');
+includes(art,JSON.stringify(target.status.frames));
+includes(main,'timeInterval:'+target.status.frameMs/1000+',');
+includes(main,'accessibilityDisplayShouldReduceMotion');
+for(const [source,view] of [[settings,target.layout.settings],[access,target.layout.permissions],[main,target.layout.capture]]){
+  includes(source,'width:'+view.width+',height:'+view.height+')');
+}
+includes(settings,'place(scroll,'+target.layout.settings.editor.join(',')+')');
+const [x,y,w,h]=target.layout.capture.editor;
+includes(main,'x:'+x+',y:'+(target.layout.capture.height-y-h)+',width:'+w+',height:'+h);
+for(const label of target.settings) includes(settings,label);
+for(const label of target.permissions) includes(access,label);
+includes(swift('VoiceKeys'),JSON.stringify(target.modes));
+let offset=main.indexOf('func menuNeedsUpdate');
+assert.ok(offset>=0);
+for(const label of target.menu){
+  const next=main.indexOf('"'+label,offset);
+  assert.ok(next>offset,'macOS menu order: '+label);offset=next;
+}
+includes(main,'"hold":'+defaults.holdMs+',"trigger":'+rules.defaults.mouseButton);
+includes(main,'testing ? '+defaults.doubleMs/1000+' :');
+includes(main,'blockedUntil=released+'+defaults.cooldownMs/1000);
+includes(main,'deadline:.now()+'+defaults.recheckMs/1000+')');
+console.log('OK: '+target.baseline+' reference icon, status frames, settings, permissions, menu, gesture defaults.');
 for(const platform of ['windows','macos']){
   const folder='releases/'+platform+'/';
   for(const entry of readdirSync(file(folder),{withFileTypes:true})){

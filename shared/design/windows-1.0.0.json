@@ -1,0 +1,177 @@
+{
+  "schema": 1,
+  "baseline": "Windows 1.0.0",
+  "appName": "VoiceButton",
+  "icon": {
+    "canvas": 32,
+    "center": 16,
+    "cornerRadius": 8.65,
+    "flatExtent": 7,
+    "gradientTop": [
+      11,
+      176.2,
+      158
+    ],
+    "gradientBottom": [
+      11,
+      125,
+      110
+    ],
+    "ink": [
+      246,
+      255,
+      251
+    ],
+    "barCenters": [
+      6,
+      11,
+      16,
+      21,
+      26
+    ],
+    "halfHeights": [
+      3,
+      7,
+      10,
+      6,
+      2.5
+    ],
+    "capInset": 1.6,
+    "radius": 1.63,
+    "paused": "#5A6978",
+    "speaking": "#058D77"
+  },
+  "palette": {
+    "ink": "#1C2E38",
+    "secondary": "#4C606E",
+    "accent": "#047869",
+    "surface": "#F5F8FA",
+    "positive": "#DEF4EE",
+    "border": "#C3D3DA",
+    "button": "#FFFFFF"
+  },
+  "layout": {
+    "units": "logical px / pt",
+    "diagnostics": {
+      "width": 624,
+      "height": 522,
+      "gutter": 24,
+      "state": [
+        24,
+        57,
+        576,
+        40
+      ],
+      "editor": [
+        24,
+        239,
+        576,
+        111
+      ],
+      "actionsY": 466
+    },
+    "capture": {
+      "width": 500,
+      "height": 170,
+      "gutter": 16,
+      "editor": [
+        16,
+        42,
+        468,
+        72
+      ]
+    },
+    "buttonHeight": 34
+  },
+  "typography": {
+    "windows": "Microsoft YaHei UI",
+    "macos": "PingFang SC",
+    "titlePt": 16,
+    "bodyPt": 10,
+    "secondaryPt": 9.5
+  },
+  "menu": [
+    [
+      "status",
+      "状态"
+    ],
+    [
+      "lastAction",
+      "最近操作"
+    ],
+    [
+      "toggle",
+      "暂停所有手势",
+      "继续使用"
+    ],
+    [
+      "diagnostics",
+      "本机诊断与练习…"
+    ],
+    [
+      "reset",
+      "重置按键状态"
+    ],
+    [
+      "trigger",
+      "触发键"
+    ],
+    [
+      "threshold",
+      "长按时间"
+    ],
+    [
+      "key",
+      "微信按住说话键"
+    ],
+    [
+      "scan",
+      "右侧修饰键使用扫描码",
+      "windows"
+    ],
+    [
+      "double",
+      "同一文本框双击 Enter"
+    ],
+    [
+      "guard",
+      "中键防光标回跳（尾随保护）"
+    ],
+    [
+      "capture",
+      "桌面与文件区临时听写复制"
+    ],
+    [
+      "login",
+      "登录时启动"
+    ],
+    [
+      "reconnect",
+      "重新检测鼠标与权限"
+    ],
+    [
+      "help",
+      "使用说明…"
+    ],
+    [
+      "quit",
+      "退出 VoiceButton"
+    ]
+  ],
+  "diagnostics": [
+    "本机诊断",
+    "只显示计数，不保存文字或录音",
+    "本地练习框",
+    "切换为只观察",
+    "启用鼠标手势",
+    "清空练习框",
+    "返回托盘",
+    "退出程序"
+  ],
+  "capture": [
+    "松开后自动复制到剪贴板",
+    "正在等待微信输入法提交末字…",
+    "手动复制",
+    "仅在此窗口中暂存  ·  Esc 取消"
+  ]
+}
