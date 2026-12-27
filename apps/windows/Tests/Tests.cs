@@ -77,6 +77,26 @@ internal class Tests:IEffects {
         var tail=new Tests();tail.Start(new Map());tail.g.Down(0,tail.p,1,tail.f.Copy(),10);tail.Advance(660);tail.g.Up(660,tail.p,1,tail.f.Copy());tail.g.Down(675,tail.p,1,tail.f.Copy(),10);tail.g.Up(700,tail.p,1,tail.f.Copy());tail.Advance(1800);Check("tail ghost blocked",tail.sink.Downs==0&&tail.pairs==0);tail.sink.Dispose();
         string file=Path.Combine(dir,"test-"+Guid.NewGuid().ToString("N")+".ini");try{var c=new Settings();bool ok=c.Save(file);c.Hold=350;c.Button=5;c.Key=163;c.Guard=false;c.Double=false;c.Shell=false;c.Scan=false;ok=ok&&c.Save(file);var r=Settings.Load(file);
             if(!ok)Log("Config IO error: "+c.LastSaveError.ToString("X8"));Check("settings replace + reload",ok&&r.Button==5&&r.Hold==350&&r.Key==163&&!r.Double&&!r.Guard&&!r.Shell&&!r.Scan);
+            File.WriteAllText(file,"key=163\nscan=0\n");r=Settings.Load(file);
+            Check("legacy direct key",r.Routes.Resolve(0).Primary==163&&!r.Scan);
+            var route=r.Routes;
+            route.Mode=Mapping.Follow;route.Assign(123,Shortcut.Create(163,165,119));
+            Check("unassigned and unknown source",route.Resolve(0)==null&&route.Resolve(456)==null);
+            var frozen=route.Resolve(123);route.Mode=Mapping.Fixed;route.Tool=3;route.Assign(0,Shortcut.Create(117));
+            Check("fixed ignores input source",route.Resolve(123).Primary==117&&route.Resolve(456).Primary==117);
+            var draft=route.Copy();draft.Assign(0,Shortcut.Create(120));
+            Check("cancel draft",route.Resolve(0).Primary==117);
+            ok=r.Save(file);r=Settings.Load(file);
+            Check("fixed reload",ok&&r.Routes.Mode==Mapping.Fixed&&r.Routes.Tool==3&&r.Routes.Resolve(0).Primary==117);
+            r.Routes.Mode=Mapping.Follow;
+            Check("follow reload",r.Routes.Resolve(123).ToString()==frozen.ToString());
+            Check("reject unsafe bindings",Shortcut.Create(13)==null&&Shortcut.Create(65)==null&&Shortcut.Create(164,115)==null&&Shortcut.Create(163,13)==null&&Shortcut.Create(165,165)==null);
+            var edges=new List<N.INPUT>();var output=new Output(new Metrics(),a=>{edges.AddRange(a);return (uint)a.Length;});
+            ok=output.Press(frozen,true);route.Assign(0,Shortcut.Create(120));
+            Check("release frozen chord in reverse with E0 scans",ok&&!output.Press(frozen,false)&&output.Release()&&output.Release()&&edges.Count==6&&edges[3].u.k.vk==119&&edges[4].u.k.scan==0x38&&edges[4].u.k.flags==11&&edges[5].u.k.scan==0x1d&&edges[5].u.k.flags==11);
+            int calls=0;edges.Clear();
+            output=new Output(new Metrics(),a=>{calls++;if(calls==1)return 2U;if(calls==2)return 0U;edges.AddRange(a);return 1U;});
+            Check("partial injection rollback and retry",!output.Press(frozen,false)&&output.Dirty&&output.Release()&&!output.Dirty&&edges.Count==2&&edges[0].u.k.vk==165&&edges[1].u.k.vk==163);
             File.WriteAllText(file,"hold=1\nbutton=1\nkey=13\n");r=Settings.Load(file);Check("invalid settings",r.Hold==180&&r.Button==3&&r.Key==165);
         }finally{if(File.Exists(file))File.Delete(file);}
     }
