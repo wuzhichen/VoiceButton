@@ -19,8 +19,20 @@ internal class LocalEdit:TextBox {
     protected override void WndProc(ref Message m){if(m.Msg==0x207||m.Msg==0x209)Downs++;if(m.Msg==0x208)Ups++;if(m.Msg==0x100&&m.WParam.ToInt32()==13)Returns++;bool before=Composing;if(m.Msg==0x10D)Composing=true;if(m.Msg==0x10E||m.Msg==8)Composing=false;if(before!=Composing&&Composition!=null)Composition(Composing);base.WndProc(ref m);}
 }
 internal static class Look {
-
-    public static readonly bool Dark=ReadDark();
+    static Icon appIcon;
+    static bool appIconLoaded;
+    public static bool Dark {get;private set;}
+    public static Color Bg {get;private set;}
+    public static Color Ink {get;private set;}
+    public static Color Soft {get;private set;}
+    public static Color Field {get;private set;}
+    public static Color Line {get;private set;}
+    public static Color Hover {get;private set;}
+    public static Color Pressed {get;private set;}
+    public static Color Accent {get;private set;}
+    public static Color OnAccent {get;private set;}
+    public static Color Warning {get;private set;}
+    static Look(){Refresh();}
     static bool ReadDark(){
         try{
             object light=Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize","AppsUseLightTheme",1);
@@ -34,21 +46,35 @@ internal static class Look {
     static Color Tone(int day,int night,Color accessible){
         return SystemInformation.HighContrast?accessible:Gray(Dark,day,night);
     }
-    public static readonly Color Bg=Tone(243,32,SystemColors.Window),Ink=Tone(27,245,SystemColors.WindowText),
-        Soft=Tone(87,190,SystemColors.WindowText),Field=Tone(255,45,SystemColors.Window),
-        Line=Tone(207,78,SystemColors.WindowFrame),Hover=Tone(231,58,SystemColors.Highlight),
-        Pressed=Tone(218,70,SystemColors.Highlight),Accent=Tone(36,240,SystemColors.Highlight),
-        OnAccent=Tone(255,26,SystemColors.HighlightText),Warning=SystemInformation.HighContrast?SystemColors.WindowText:
+    public static bool Refresh(){return Apply(ReadDark());}
+    internal static bool Apply(bool dark){
+        bool prevDark=Dark;Color prevBg=Bg;
+        Dark=dark;
+        Bg=Tone(243,32,SystemColors.Window);Ink=Tone(27,245,SystemColors.WindowText);
+        Soft=Tone(87,190,SystemColors.WindowText);Field=Tone(255,45,SystemColors.Window);
+        Line=Tone(207,78,SystemColors.WindowFrame);Hover=Tone(231,58,SystemColors.Highlight);
+        Pressed=Tone(218,70,SystemColors.Highlight);Accent=Tone(36,240,SystemColors.Highlight);
+        OnAccent=Tone(255,26,SystemColors.HighlightText);Warning=SystemInformation.HighContrast?SystemColors.WindowText:
             (Dark?Color.FromArgb(255,188,104):Color.FromArgb(169,81,0));
+        return prevDark!=Dark||prevBg!=Bg;
+    }
+    internal static Icon AppIcon(){
+        if(!appIconLoaded){
+            appIconLoaded=true;
+            try{appIcon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);}catch{}
+        }
+        return appIcon;
+    }
     public static Label Label(Control p,string text,int x,int y,int w,int h,float size,Color color,bool bold){var l=new Label{Text=text,Bounds=new Rectangle(x,y,w,h),Font=new Font("Microsoft YaHei UI",size,bold?FontStyle.Bold:FontStyle.Regular),ForeColor=color,TextAlign=ContentAlignment.MiddleLeft,UseMnemonic=false};p.Controls.Add(l);return l;}
     public static Button Button(Control p,string s,int x,int y,int width,Action action){var b=new SoftButton{Text=s,Bounds=new Rectangle(x,y,width,34),FlatStyle=FlatStyle.Flat,BackColor=Field,ForeColor=Ink,Font=new Font("Microsoft YaHei UI",9.3f)};b.FlatAppearance.BorderColor=Line;b.Click+=(o,e)=>action();p.Controls.Add(b);return b;}
-    public static void Form(Form f,int w,int h,string title){f.SuspendLayout();f.HandleCreated+=(o,e)=>Surface.Corners(f);f.AutoScaleDimensions=new SizeF(96,96);f.AutoScaleMode=AutoScaleMode.Dpi;f.Text=title;f.BackColor=Bg;f.ForeColor=Ink;f.ClientSize=new Size(w,h);f.MaximizeBox=false;f.FormBorderStyle=FormBorderStyle.FixedSingle;f.StartPosition=FormStartPosition.CenterScreen;f.Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);}
+    public static void Form(Form f,int w,int h,string title){f.SuspendLayout();f.HandleCreated+=(o,e)=>Surface.Corners(f);f.AutoScaleDimensions=new SizeF(96,96);f.AutoScaleMode=AutoScaleMode.Dpi;f.Text=title;f.BackColor=Bg;f.ForeColor=Ink;f.ClientSize=new Size(w,h);f.MaximizeBox=false;f.FormBorderStyle=FormBorderStyle.FixedSingle;f.StartPosition=FormStartPosition.CenterScreen;var icon=AppIcon();if(icon!=null)f.Icon=icon;}
 }
 internal sealed class Diagnostics:Form {
     public readonly LocalEdit Editor=new LocalEdit();
-    readonly Label state,counts,result;readonly Button mode; readonly Timer ticker=new Timer{Interval=125};readonly Metrics m;int baseline;bool held;readonly Func<int> key;readonly Func<bool> observing;readonly Func<string> status;readonly Func<string> details;
-    public Diagnostics(Metrics stats,Func<int> target,Func<bool> observe,Action flip,Func<string> stateText,Func<string> extra,Action exit){
-        m=stats;key=target;observing=observe;status=stateText;details=extra;
+    readonly Label state,counts,result;readonly Button mode; readonly Timer ticker=new Timer{Interval=125};readonly Metrics m;int baseline;bool held;readonly Func<int[]> keys;readonly Func<bool> observing;readonly Func<string> status;readonly Func<string> details;
+    public Diagnostics(Metrics stats,Func<int> target,Func<bool> observe,Action flip,Func<string> stateText,Func<string> extra,Action exit):this(stats,()=>{int k=target();return k==0?new int[0]:new[]{k};},observe,flip,stateText,extra,exit){}
+    public Diagnostics(Metrics stats,Func<int[]> target,Func<bool> observe,Action flip,Func<string> stateText,Func<string> extra,Action exit){
+        m=stats;keys=target;observing=observe;status=stateText;details=extra;
         Look.Form(this,624,522,"VoiceButton  |  本机诊断");
         Look.Label(this,"本机诊断",24,13,164,40,16,Look.Ink,true);
         Look.Label(this,"只显示计数，不保存文字或录音",286,18,314,30,9.5f,Look.Soft,false).TextAlign=ContentAlignment.MiddleRight;
@@ -64,9 +90,9 @@ internal sealed class Diagnostics:Form {
         Look.Button(this,"返回托盘",375,466,108,Close);Look.Button(this,"退出程序",494,466,106,exit);
         ticker.Tick+=(o,e)=>RefreshState();Shown+=(o,e)=>{Editor.Focus();RefreshState();ticker.Start();};FormClosed+=(o,e)=>{ticker.Dispose();Editor.Clear();};ResumeLayout(true);
     }
-    void RefreshState(){if(IsDisposed)return;int k=key();bool now=N.Held(k);if(now&&!held){m.Physical++;baseline=Editor.TextLength;}if(!now&&held)m.PhysicalUp++;held=now;
+    void RefreshState(){if(IsDisposed)return;int[] ks=keys();bool now=N.HeldAll(ks);if(now&&!held){m.Physical++;baseline=Editor.TextLength;}if(!now&&held)m.PhysicalUp++;held=now;
         mode.Text=observing()?"启用鼠标手势":"切换为只观察";state.Text=(observing()?"只观察  ·  ":"手势模式  ·  ")+status();
-        counts.Text=String.Format("低层鼠标  {0}    按 / 松  {1} / {2}    持续 {3} ms    滚动 {4}    合成 {5}\n原始输入  {6}    按 / 松  {7} / {8}    持续 {9} ms    滚动 {10}    设备 {11}    Δ {12} ms\n{13}  {14}    观测 {15} / {16}    程序按 / 松  {17} / {18}    Enter {19}    重放 {20}\n{21}",m.HookOk?"正常":"不可用",m.HookDown,m.HookUp,m.LLDuration,m.Wheel,m.Other,m.RawOk?"正常":"不可用",m.RawDown,m.RawUp,m.RawDuration,m.RawWheel,m.LastDevice==0?"未知":"#"+m.LastDevice,m.LastLL==0?0:m.Delta,N.KeyName(k),now?"按下":"松开",m.Physical,m.PhysicalUp,m.VoiceDown,m.VoiceUp,m.Enter,m.Replayed,details());
+        counts.Text=String.Format("低层鼠标  {0}    按 / 松  {1} / {2}    持续 {3} ms    滚动 {4}    合成 {5}\n原始输入  {6}    按 / 松  {7} / {8}    持续 {9} ms    滚动 {10}    设备 {11}    Δ {12} ms\n{13}  {14}    观测 {15} / {16}    程序按 / 松  {17} / {18}    Enter {19}    重放 {20}\n{21}",m.HookOk?"正常":"不可用",m.HookDown,m.HookUp,m.LLDuration,m.Wheel,m.Other,m.RawOk?"正常":"不可用",m.RawDown,m.RawUp,m.RawDuration,m.RawWheel,m.LastDevice==0?"未知":"#"+m.LastDevice,m.LastLL==0?0:m.Delta,N.ChordName(ks),now?"按下":"松开",m.Physical,m.PhysicalUp,m.VoiceDown,m.VoiceUp,m.Enter,m.Replayed,details());
         result.Text=String.Format("当前 {0} 字符  ·  变化 {1:+0;-0;0}  ·  收到中键 {2} / {3}  ·  收到 Enter {4}  ·  {5}",Editor.TextLength,Editor.TextLength-baseline,Editor.Downs,Editor.Ups,Editor.Returns,Editor.Composing?"组字中":(Editor.Focused?"光标在框内":"请点入练习框"));
     }
 }

@@ -58,10 +58,13 @@ internal class Tests:IEffects {
             var title=new TrayRow("VoiceButton"){State="已启用",Recent="等待操作",Route="纯快捷键 · 右 Alt",Enabled=false};
             popup.Items.Add(title);popup.Items.Add(row);
             foreach(bool dark in new[]{false,true}){
-                new TrayMenu(dark).Apply(popup);
-                var handle=popup.Handle;popup.PerformLayout();popup.Size=popup.GetPreferredSize(Size.Empty);
-                using(var bitmap=new Bitmap(popup.Width,popup.Height))popup.DrawToBitmap(bitmap,new Rectangle(Point.Empty,bitmap.Size));
-                Check("tray menu bounds and check state "+(dark?"dark":"light"),row.Checked&&row.Width<=popup.Width&&row.Height>=row.Font.Height&&title.Width<=popup.Width);
+                using(var renderer=new TrayMenu(dark)){
+                    renderer.Apply(popup);
+                    var handle=popup.Handle;popup.PerformLayout();popup.Size=popup.GetPreferredSize(Size.Empty);
+                    using(var bitmap=new Bitmap(popup.Width,popup.Height))popup.DrawToBitmap(bitmap,new Rectangle(Point.Empty,bitmap.Size));
+                    Check("tray menu bounds and check state "+(dark?"dark":"light"),row.Checked&&row.Width<=popup.Width&&row.Height>=row.Font.Height&&title.Width<=popup.Width);
+                    popup.Renderer=new ToolStripSystemRenderer();
+                }
             }
         }
         Check("Pulse root file surface",Probe.PulseSurface("pulse","PulseMainWindow",true,Role.Window));
@@ -87,10 +90,40 @@ internal class Tests:IEffects {
             Check("Explorer hold releases once without click or Enter",heldInView&&shell.released==1&&shell.pairs==0&&shell.sink.Downs==0);
         }finally{shell.sink.Dispose();}
         if(!SystemInformation.HighContrast){
-            var theme=new TrayMenu(Look.Dark);
-            Check("neutral title, window and menu palette",Look.Bg.R==Look.Bg.G&&Look.Bg.G==Look.Bg.B&&theme.Paper==Look.Bg&&theme.Ink==Look.Ink&&theme.Hover==Look.Hover&&theme.Accent==Look.Accent);
-            Check("legible primary and editor colors",Math.Abs(Look.Accent.R-Look.OnAccent.R)>160&&Math.Abs(Look.Field.R-Look.Ink.R)>160);
+            using(var theme=new TrayMenu(Look.Dark)){
+                Check("neutral title, window and menu palette",Look.Bg.R==Look.Bg.G&&Look.Bg.G==Look.Bg.B&&theme.Paper==Look.Bg&&theme.Ink==Look.Ink&&theme.Hover==Look.Hover&&theme.Accent==Look.Accent);
+                Check("legible primary and editor colors",Math.Abs(Look.Accent.R-Look.OnAccent.R)>160&&Math.Abs(Look.Field.R-Look.Ink.R)>160);
+            }
+            bool initialDark=Look.Dark;
+            try{
+                Look.Apply(false);var lightBg=Look.Bg;var lightInk=Look.Ink;
+                bool toggled=Look.Apply(true);var darkBg=Look.Bg;var darkInk=Look.Ink;
+                Check("dynamic theme refresh updates Look palette",toggled&&Look.Dark&&lightBg.R==243&&darkBg.R==32&&lightInk.R==27&&darkInk.R==245);
+            }finally{Look.Apply(initialDark);Look.Refresh();}
         }
+        var cachedIcon=Look.AppIcon();
+        Check("cached process icon reused",cachedIcon!=null&&cachedIcon.Width>0&&ReferenceEquals(cachedIcon,Look.AppIcon()));
+        Check("chord display and empty guard",N.ChordName(new[]{163,32})=="右 Ctrl + 空格"&&N.ChordName(null)=="未配置"&&N.ChordName(new int[0])=="未配置"&&!N.HeldAll(null)&&!N.HeldAll(new int[0]));
+        string shortTip=StatusArt.Tooltip("滚轮中键 · 180 ms · 右 Ctrl + 空格");
+        string longTip=StatusArt.Tooltip("滚轮中键 · 180 ms · 右 Ctrl + 右 Alt + 右 Shift + 左 Ctrl + 空格");
+        Check("tray tooltip full chord and 63-char clamp",shortTip=="VoiceButton · 滚轮中键 · 180 ms · 右 Ctrl + 空格"&&longTip.Length==63&&longTip.EndsWith("…"));
+        int ordCalls=0,nameCalls=0;
+        var cache=new ProcCache(pid=>{ordCalls++;return pid!=999;},pid=>{nameCalls++;return "app-"+pid;});
+        bool ord;string pname;
+        cache.Lookup(10,1000,out ord,out pname);cache.Lookup(10,5000,out ord,out pname);
+        bool cacheHit=ord&&pname=="app-10"&&ordCalls==1&&nameCalls==1;
+        cache.Lookup(10,32000,out ord,out pname);
+        bool ttlExpired=ordCalls==2&&nameCalls==2;
+        cache.Lookup(999,32000,out ord,out pname);
+        bool highPrivShortCircuit=!ord&&pname==""&&nameCalls==2;
+        for(int pid=100;pid<180;pid++)cache.Lookup(pid,32000,out ord,out pname);
+        Check("process metadata cache hit, TTL, short-circuit and cap",cacheHit&&ttlExpired&&highPrivShortCircuit&&cache.Count<=ProcCache.MaxEntries);
+        Check("probe idle poll throttling and wraparound",
+            Probe.PollInterval(1000,900,5000,0)==Probe.ActivePollMs&&
+            Probe.PollInterval(4000,1000,5000,0)==Probe.IdlePollMs&&
+            Probe.PollInterval(4000,1000,5000,6000)==Probe.ActivePollMs&&
+            Probe.PollInterval(4000,0,5000,0)==Probe.ActivePollMs&&
+            Probe.PollInterval(0x00000100u,0xFFFFFF00u,5000,0)==Probe.ActivePollMs);
         bool glyphs=true;
         foreach(var color in new[]{Color.White,Color.Black})
         for(int i=-3;i<10;i++)using(var icon=StatusArt.Glyph(i,color))glyphs&=icon.Width==40&&icon.Height==40;
@@ -115,10 +148,55 @@ internal class Tests:IEffects {
             boxes[0].SelectedIndex=0;
             Check("direct key preserved after tool switch",boxes[2].SelectedItem.ToString()=="右 Alt");
         }
+        Routing savedRoutes=null;
+        var baseRoutes=new Routing{Legacy=163};
+        using(var form=new VoiceSettings(baseRoutes,0x12345678u,()=>{},(c,e)=>false,()=>true,r=>{savedRoutes=r.Copy();return true;})){
+            var boxes=new List<ComboBox>();
+            foreach(Control ctrl in form.Controls)if(ctrl is ComboBox)boxes.Add((ComboBox)ctrl);
+            boxes[0].SelectedIndex=2;
+            boxes[1].SelectedIndex=0;form.AdoptProposal();
+            boxes[1].SelectedIndex=1;form.AdoptProposal();
+            boxes[1].SelectedIndex=2;boxes[2].SelectedIndex=boxes[2].FindStringExact("F8");
+            boxes[1].SelectedIndex=0;bool tool0Kept=boxes[2].SelectedItem.ToString()=="右 Alt";
+            boxes[1].SelectedIndex=1;bool tool1Kept=boxes[2].SelectedItem.ToString()=="左 Alt";
+            boxes[1].SelectedIndex=2;bool tool2Kept=boxes[2].SelectedItem.ToString()=="F8";
+            boxes[2].SelectedIndex=0;
+            boxes[1].SelectedIndex=1;boxes[1].SelectedIndex=2;
+            bool nullNotOverwrite=boxes[2].SelectedItem.ToString()=="F8";
+            boxes[0].SelectedIndex=1;
+            bool followKept=true;
+            if(boxes[1].Items.Count>=2){
+                boxes[1].SelectedIndex=0;boxes[2].SelectedIndex=boxes[2].FindStringExact("右 Ctrl");
+                boxes[1].SelectedIndex=1;boxes[2].SelectedIndex=boxes[2].FindStringExact("F7");
+                boxes[1].SelectedIndex=0;followKept=boxes[2].SelectedItem.ToString()=="右 Ctrl";
+            }
+            form.RestoreDefault();
+            boxes[0].SelectedIndex=2;boxes[0].SelectedIndex=0;
+            bool resetKept=boxes[2].SelectedItem.ToString()=="右 Alt";
+            bool untouchedBeforeSave=baseRoutes.Resolve(0).Primary==163;
+            form.SaveDraft();
+            bool committedAll=savedRoutes!=null&&savedRoutes.Resolve(0).Primary==165;
+            if(committedAll){
+                savedRoutes.Mode=Mapping.Fixed;savedRoutes.Tool=0;committedAll&=savedRoutes.Resolve(0).Primary==165;
+                savedRoutes.Tool=1;committedAll&=savedRoutes.Resolve(0).Primary==164;
+                savedRoutes.Tool=2;committedAll&=savedRoutes.Resolve(0).Primary==119;
+                savedRoutes.Mode=Mapping.Follow;committedAll&=savedRoutes.Resolve(0x12345678u).Primary==163;
+            }
+            Check("settings draft retained across tools, sources, adopt and reset",tool0Kept&&tool1Kept&&tool2Kept&&nullNotOverwrite&&followKept&&resetKept&&untouchedBeforeSave&&committedAll);
+        }
         var d=N.Key(165,true,true);var u=N.Key(165,false,true);
         Check("E0 38 one down + up",d.u.k.scan==0x38&&d.u.k.vk==0&&d.u.k.flags==9&&u.u.k.flags==11&&u.u.k.extra==N.Tag);
         Check("VK_RMENU fallback",N.Key(165,true,false).u.k.vk==165&&N.Key(165,true,false).u.k.flags==1);
         Check("Enter not numpad",N.Key(13,true,false).u.k.flags==0&&N.Key(13,false,false).u.k.flags==2);
+        var lalt=N.Key(164,true,true);var lctrl=N.Key(162,true,true);var lshift=N.Key(160,true,true);
+        var f8=N.Key(119,true,true);var space=N.Key(32,true,true);var letterA=N.Key(65,true,true);
+        Check("non-right keys carry hardware scan codes with vk intact",
+            lalt.u.k.vk==164&&lalt.u.k.scan!=0&&lalt.u.k.flags==0&&
+            lctrl.u.k.vk==162&&lctrl.u.k.scan!=0&&lctrl.u.k.flags==0&&
+            lshift.u.k.vk==160&&lshift.u.k.scan!=0&&lshift.u.k.flags==0&&
+            f8.u.k.vk==119&&f8.u.k.scan!=0&&f8.u.k.flags==0&&
+            space.u.k.vk==32&&space.u.k.scan!=0&&space.u.k.flags==0&&
+            letterA.u.k.vk==65&&letterA.u.k.scan!=0&&letterA.u.k.flags==0);
         Check("mouse tag + side button",N.Mouse(3,true).u.m.extra==N.Tag&&N.Mouse(3,false).u.m.flags==64&&N.Mouse(5,true).u.m.data==2);
         Check("UIA expired / negative",Rules.Fresh(299,0)&&!Rules.Fresh(301,0)&&!Rules.Fresh(1,2));
         Check("ambiguous / conflicting readonly",!Rules.Writable(true,true,false,true,null,null)&&!Rules.Writable(true,true,false,true,false,true)&&!Rules.Writable(true,true,true,true,false,false));
@@ -180,11 +258,16 @@ internal class Tests:IEffects {
             Check("follow reload",r.Routes.Resolve(123).ToString()==frozen.ToString());
             Check("reject unsafe bindings",Shortcut.Create(13)==null&&Shortcut.Create(65)==null&&Shortcut.Create(164,115)==null&&Shortcut.Create(163,13)==null&&Shortcut.Create(165,165)==null);
             var edges=new List<N.INPUT>();var output=new Output(new Metrics(),a=>{edges.AddRange(a);return (uint)a.Length;});
-            ok=output.Press(frozen,true);route.Assign(0,Shortcut.Create(120));
-            Check("release frozen chord in reverse with E0 scans",ok&&!output.Press(frozen,false)&&output.Release()&&output.Release()&&edges.Count==6&&edges[3].u.k.vk==119&&edges[4].u.k.scan==0x38&&edges[4].u.k.flags==11&&edges[5].u.k.scan==0x1d&&edges[5].u.k.flags==11);
+            ok=output.Press(frozen,true);bool activeMatches=output.ActiveChord!=null&&output.ActiveChord.ToString()==frozen.ToString()&&output.Owned==frozen.Primary;
+            route.Assign(0,Shortcut.Create(120));
+            Check("release frozen chord in reverse with E0 scans",ok&&activeMatches&&!output.Press(frozen,false)&&output.Release()&&output.ActiveChord==null&&output.Release()&&edges.Count==6&&edges[3].u.k.vk==119&&edges[3].u.k.scan!=0&&edges[4].u.k.scan==0x38&&edges[4].u.k.flags==11&&edges[5].u.k.scan==0x1d&&edges[5].u.k.flags==11);
             int calls=0;edges.Clear();
             output=new Output(new Metrics(),a=>{calls++;if(calls==1)return 2U;if(calls==2)return 0U;edges.AddRange(a);return 1U;});
             Check("partial injection rollback and retry",!output.Press(frozen,false)&&output.Dirty&&output.Release()&&!output.Dirty&&edges.Count==2&&edges[0].u.k.vk==165&&edges[1].u.k.vk==163);
+            File.WriteAllText(file,"route.direct=163,32\nkey=165\n");r=Settings.Load(file);
+            Check("reordered legacy key does not overwrite route.direct",r.Routes.Resolve(0).ToString()=="右 Ctrl + 空格");
+            File.WriteAllText(file,"route.direct=bad\nkey=163\n");r=Settings.Load(file);
+            Check("invalid route.direct falls back to legacy key",r.Routes.Resolve(0).Primary==163);
             File.WriteAllText(file,"hold=1\nbutton=1\nkey=13\n");r=Settings.Load(file);Check("invalid settings",r.Hold==180&&r.Button==3&&r.Key==165);
         }finally{if(File.Exists(file))File.Delete(file);}
     }

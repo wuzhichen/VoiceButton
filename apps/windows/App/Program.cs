@@ -55,8 +55,8 @@ internal sealed partial class Controller {
             t.Click+=(o,e)=>EditSetting(()=>set(n));i.DropDownItems.Add(t);
         }
     }
-    void Rebuild(){while(menu.Items.Count>0){var old=menu.Items[0];menu.Items.RemoveAt(0);old.Dispose();}
-        theme=new TrayMenu(Look.Dark);theme.Apply(menu);
+    void Rebuild(){Look.Refresh();while(menu.Items.Count>0){var old=menu.Items[0];menu.Items.RemoveAt(0);old.Dispose();}
+        var next=new TrayMenu(Look.Dark);var oldTheme=theme;theme=next;theme.Apply(menu);if(oldTheme!=null)oldTheme.Dispose();
         string status=paused?"已暂停":Available==2?"已启用":"监听异常";
         string recent=output.Owned!=0?"语音快捷键已按下":last;
         var r=cfg.Routes;uint id=InputSource.Current(N.GetForegroundWindow());var chord=r.Resolve(id);
@@ -77,7 +77,18 @@ internal sealed partial class Controller {
         Choice("触发键",Settings.Buttons,cfg.Button,N.ButtonName,n=>cfg.Button=n);
         Choice("长按等待时间",Settings.Holds,cfg.Hold,n=>n+" 毫秒"+(n==180?"（默认）":""),n=>cfg.Hold=n);
         Item("右侧修饰键使用扫描码",()=>EditSetting(()=>cfg.Scan=!cfg.Scan),cfg.Scan,"\uE765");Sep();
-        bool login=Settings.Starts();Item("登录时启动",()=>{if(!Settings.SetStart(!login))MessageBox.Show("无法更改登录项，请检查同名的其他版本。","VoiceButton");},login,"\uE7B5");
+        bool login=Settings.Starts();Item("登录时启动",()=>{
+            bool target=!login,replace=false;
+            if(target&&Settings.HasOtherStartPath()){
+                string existing=Settings.StartPath();
+                string prompt=String.IsNullOrEmpty(existing)
+                    ?"检测到其他版本的同名登录启动项，是否更新为当前程序路径？"
+                    :"检测到其他版本的登录启动项：\n"+existing+"\n\n是否更新为当前程序路径？";
+                if(MessageBox.Show(prompt,"VoiceButton",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
+                replace=true;
+            }
+            if(!Settings.SetStart(target,replace))MessageBox.Show("无法更改登录项，请检查权限或同名的其他版本。","VoiceButton");
+        },login,"\uE7B5");
         var accessRow=Item("权限检查（"+Available+"/2）…",ShowAccess,glyph:"\uEA18");
         accessRow.ToolTipText="鼠标监听 · "+(MouseReady?"可用":"不可用")+"\n焦点与组字 · "+(EventsReady?"可用":"不可用");
         accessRow.AccessibleDescription=accessRow.ToolTipText;
@@ -91,11 +102,11 @@ internal sealed partial class Controller {
     string Details(){return "配对 "+m.Matched+"    "+N.ButtonName(cfg.Button)+" / "+cfg.Hold+" ms    "+(cfg.Scan?"扫描码":"虚拟键")+"    "+(probe.Latest.T.Valid&&!Rules.Fresh(N.Now,probe.Latest.Start)?"焦点检测超时":probe.Latest.Why)+(source.EventsOk?"":"    焦点事件不可用")+(sink.SessionRegistered?"":"    会话通知不可用");}
     void ShowDiag(){if(exiting||output.Dirty)return;
         var active=panel??parked;if(active!=null){active.Activate();active.Edit.Focus();return;}
-        if(diag==null||diag.IsDisposed){diag=new Diagnostics(m,()=>CurrentKey,()=>paused,Toggle,()=>last,Details,Quit);
-            diag.FormClosed+=(o,e)=>{probe.Practice=IntPtr.Zero;probe.PracticeIme=false;if(!exiting)probe.Changed();};
+        if(diag==null||diag.IsDisposed){Look.Refresh();diag=new Diagnostics(m,()=>{var c=CurrentChord;return c==null?null:c.Codes;},()=>paused,Toggle,()=>last,Details,Quit);
+            diag.FormClosed+=(o,e)=>{probe.Practice=IntPtr.Zero;probe.PracticeIme=false;if(!exiting){SyncProbe();if(!probe.Suspended)probe.Changed();}};
             diag.Editor.Composition+=value=>{probe.PracticeIme=value;if(!exiting)probe.Request();};
         }
-        diag.Show();probe.Practice=diag.Editor.Handle;diag.WindowState=FormWindowState.Normal;diag.Activate();diag.Editor.Focus();probe.Changed();
+        diag.Show();probe.Practice=diag.Editor.Handle;SyncProbe();diag.WindowState=FormWindowState.Normal;diag.Activate();diag.Editor.Focus();probe.Changed();
     }
 }
 }

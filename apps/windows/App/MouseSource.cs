@@ -72,7 +72,7 @@ internal sealed class MouseSource:NativeWindow,IDisposable {
     IntPtr Pass(int code,IntPtr w,IntPtr l){return N.CallNextHookEx(hook,code,w,l);}
     IntPtr OnMouse(int code,IntPtr w,IntPtr l){
         if(code<0||closing)return Pass(code,w,l);int msg=w.ToInt32();
-        if(msg==0x200&&(!gate||sentMove))return Pass(code,w,l);
+        if(msg==0x200&&(!gate||sentMove)){if(Enabled)probe.WakeIfStale(N.Now);return Pass(code,w,l);}
         try{
             var r=(N.MouseLL)Marshal.PtrToStructure(l,typeof(N.MouseLL));
             if(r.extra==N.Tag){stats.Tagged++;return Pass(code,w,l);}
@@ -89,7 +89,7 @@ internal sealed class MouseSource:NativeWindow,IDisposable {
             if(mouseDown)return Pass(code,w,l);mouseDown=true;
             // No disk, UI Automation or cross-thread waiting here. Cold/privileged targets pass through.
             var v=probe.Latest;
-            if(!Enabled||!v.T.Valid||!Rules.Fresh(now,v.Start)||!probe.Matches(v.T)||N.Busy(Key)||v.T.Compose){if(Enabled)Notify(SignalType.Interfered);return Pass(code,w,l);}
+            if(!Enabled||!v.T.Valid||!Rules.Fresh(now,v.Start)||!probe.Matches(v.T)||N.Busy(Key)||v.T.Compose){if(Enabled){if(!Rules.Fresh(now,v.Start))probe.Request();Notify(SignalType.Interfered);}return Pass(code,w,l);}
             var f=v.T.Copy();f.Hit=N.WindowFromPoint(r.pt);f.OverEditor=v.Rect.Contains(r.pt)&&N.GetAncestor(f.Hit,2)==f.Window;
             gate=true;gatedButton=b;origin=r.pt;sentMove=false;gateGeneration=Volatile.Read(ref Generation);Captured=1;
             Send(new Signal{Type=SignalType.Down,Point=r.pt,At=now,Target=f,Generation=gateGeneration});return (IntPtr)1;

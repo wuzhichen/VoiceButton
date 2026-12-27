@@ -62,17 +62,17 @@ internal sealed class VoiceSettings:Form,IMessageFilter {
         mode.Items.AddRange(Routing.Modes);mode.SelectedIndex=(int)draft.Mode;
         record=Look.Button(this,"录制快捷键",412,178,128,Record);
         note=Look.Label(this,"",27,214,387,65,9,Look.Soft,false);
-        adopt=Look.Button(this,"采用建议",420,221,120,()=>{StopRecord();Display(proposal);Warn();});
+        adopt=Look.Button(this,"采用建议",420,221,120,AdoptProposal);
         Look.Label(this,"本地试说",25,296,160,28,11.25f,Look.Ink,true);
         trial=Look.Button(this,"按住测试",413,293,127,()=>{});
         sample.SetBounds(25,335,514,96);sample.AccessibleName="本地试说";Surface.Editor(this,sample);
         feedback=Look.Label(this,"",27,443,511,48,9,Look.Soft,false);
-        Look.Button(this,"恢复原版右 Alt",24,513,164,()=>{StopRecord();mode.SelectedIndex=0;Display(Shortcut.Create(165));feedback.Text="将恢复所有输入源使用右 Alt，点保存才生效。";});
+        Look.Button(this,"恢复原版右 Alt",24,513,164,RestoreDefault);
         Look.Button(this,"取消",340,513,86,Close);
         save=Look.Button(this,"保存",432,513,108,SaveDraft);save.BackColor=Look.Accent;save.ForeColor=Look.OnAccent;
         mode.SelectedIndexChanged+=(o,e)=>{StopRecord();draft.Mode=(Mapping)mode.SelectedIndex;Configure();};
         target.SelectedIndexChanged+=(o,e)=>{if(!updating){StopRecord();SelectTarget();}};
-        key.SelectedIndexChanged+=(o,e)=>{if(!updating){StopRecord();EnableChoice();Warn();}};
+        key.SelectedIndexChanged+=(o,e)=>{if(!updating){StopRecord();SyncDraft();EnableChoice();Warn();}};
         trial.MouseDown+=(o,e)=>{if(e.Button==MouseButtons.Left)StartTrial();};
         trial.MouseUp+=(o,e)=>StopTrial();
         trial.MouseCaptureChanged+=(o,e)=>{if(!trial.Capture)StopTrial();};
@@ -119,11 +119,14 @@ internal sealed class VoiceSettings:Form,IMessageFilter {
         if(choice!=null){index=key.FindStringExact(choice.ToString());if(index<0)index=key.Items.Add(choice);}
         key.SelectedIndex=index;updating=false;EnableChoice();
     }
+    internal void AdoptProposal(){if(proposal==null)return;StopRecord();Display(proposal);SyncDraft();Warn();}
+    internal void RestoreDefault(){StopRecord();mode.SelectedIndex=0;Display(Shortcut.Create(165));SyncDraft();feedback.Text="将恢复所有输入源使用右 Alt，点保存才生效。";}
+    void SyncDraft(){if(Choice!=null&&(draft.Mode!=Mapping.Follow||Selected!=0))draft.Assign(Selected,Choice);}
     void EnableChoice(){save.Enabled=trial.Enabled=recorder==null&&Choice!=null&&(draft.Mode!=Mapping.Follow||Selected!=0);}
     void Warn(){feedback.Text="请确认此键仅用于按住说话。若与系统或应用快捷键冲突，可能触发其他操作。按住测试后再保存。";}
-    void SaveDraft(){
+    internal void SaveDraft(){
         if(trying||recorder!=null||!save.Enabled)return;
-        draft.Assign(Selected,Choice);
+        SyncDraft();
         if(commit(draft))Close();else feedback.Text="保存失败，请检查本地设置目录的写入权限。";
     }
     void Record(){
@@ -143,7 +146,7 @@ internal sealed class VoiceSettings:Form,IMessageFilter {
         int k=Recorder.Physical(msg.WParam.ToInt32(),msg.LParam.ToInt64());Shortcut result;
         if(recorder.Edge(k,msg.Msg==0x100||msg.Msg==0x104,out result)){
             StopRecord();if(result==null)feedback.Text=k==27?"已取消录制。":"不支持这个快捷键，请避开普通单字、回车和系统快捷键。";
-            else{Display(result);Warn();}
+            else{Display(result);SyncDraft();Warn();}
         }
         return true;
     }
@@ -163,7 +166,7 @@ internal sealed partial class Controller {
     void ShowSettings(){
         if(settings!=null&&!settings.IsDisposed){settings.WindowState=FormWindowState.Normal;settings.Activate();return;}
         if(panel!=null||output.Dirty||exiting)return;
-        uint id=InputSource.Current(N.GetForegroundWindow());Reset("打开设置",false);
+        uint id=InputSource.Current(N.GetForegroundWindow());Reset("打开设置",false);Look.Refresh();
         settings=new VoiceSettings(cfg.Routes,id,ShowAccess,BeginTrial,EndTrial,r=>{
             Reset("保存快捷键",false);var old=cfg.Routes;cfg.Routes=r.Copy();
             if(!cfg.Save(Settings.FileName)){cfg.Routes=old;return false;}

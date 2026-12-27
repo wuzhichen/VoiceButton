@@ -2,13 +2,15 @@ using System;
 using System.Drawing;
 using System.Threading;
 using System.Windows.Forms;
+using Microsoft.Win32;
 namespace VoiceButton {
 internal sealed class Sink:NativeWindow,IDisposable {
-    public Action Inbox,Shutdown,Open; public Action<bool> Power,Session;public bool SessionRegistered;
+    public Action Inbox,Shutdown,Open,Theme; public Action<bool> Power,Session;public bool SessionRegistered;
     public Sink(){CreateHandle(new CreateParams{Caption="VoiceButton.Session",ExStyle=0x80});SessionRegistered=N.WTSRegisterSessionNotification(Handle,0);}
     protected override void WndProc(ref Message m){
         if(m.Msg==MouseSource.Inbox&&Inbox!=null){Inbox();return;}
         if(m.Msg==0x8003&&Open!=null){Open();return;}
+        if(m.Msg==0x8005&&Theme!=null){Theme();return;}
         if(m.Msg==0x218&&Power!=null){int code=m.WParam.ToInt32();if(code==4)Power(false);if(code==7||code==18||code==6)Power(true);}
         if(m.Msg==0x2b1&&Session!=null){int s=m.WParam.ToInt32();if(s==7||s==6||s==2||s==4)Session(false);if(s==8||s==5||s==1||s==3)Session(true);}
         if(m.Msg==0x11&&Session!=null)Session(false);
@@ -24,8 +26,9 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
     Shortcut activeChord;
     uint originalLayout,heldLayout;
     IntPtr originalWindow;
-    bool testing,retrying;
-    int CurrentKey {get{var c=cfg.Routes.Resolve(InputSource.Current(N.GetForegroundWindow()));return c==null?0:c.Primary;}}
+    bool testing,retrying,themeHooked;
+    Shortcut CurrentChord {get{return cfg.Routes.Resolve(InputSource.Current(N.GetForegroundWindow()));}}
+    int CurrentKey {get{var c=CurrentChord;return c==null?0:c.Primary;}}
     bool Online{get{return !paused&&!locked&&!asleep&&!exiting&&m.HookOk;}}
     public Controller(bool diagnostic){
 #if LOCAL_PIPELINE
@@ -34,16 +37,21 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
         cfg=Settings.Load(Settings.FileName);output=new Output(m);
 #endif
         paused=diagnostic;gesture=new Gesture(this);probe=new Probe();sink=new Sink();sink.Inbox=Drain;sink.Shutdown=Quit;sink.Open=()=>{last="已在运行，沿用本实例";ShowDiag();};
+        sink.Theme=()=>{Look.Refresh();LoadArt();RefreshTray();};
         sink.Power=on=>{asleep=!on;Reset(on?"已唤醒，等待下一次按下":"已挂起",false);};sink.Session=on=>{locked=!on;Reset(on?"会话已恢复":"会话已锁定",false);};
-        InitTray();Connect();timer.Interval=120;timer.Tick+=(o,e)=>Pump();timer.Start();if(diagnostic)ShowDiag();
+        InitTray();Connect();SystemEvents.UserPreferenceChanged+=OnPreferenceChanged;themeHooked=true;timer.Interval=120;timer.Tick+=(o,e)=>Pump();timer.Start();if(diagnostic)ShowDiag();
     }
+    void OnPreferenceChanged(object sender,UserPreferenceChangedEventArgs e){
+        if(!exiting&&sink!=null&&sink.Handle!=IntPtr.Zero)N.PostMessage(sink.Handle,0x8005,IntPtr.Zero,IntPtr.Zero);
+    }
+    void SyncProbe(){if(probe!=null)probe.Suspended=exiting||locked||asleep||(!Online&&probe.Practice==IntPtr.Zero);}
     void Connect(){if(source!=null){Reset("重新连接",false);source.Dispose();}m.HookOk=m.RawOk=false;source=new MouseSource(sink.Handle,probe,m);Apply();}
     void Apply(){gesture.Hold=cfg.Hold;gesture.AllowDouble=cfg.Double;gesture.Guard=cfg.Guard&&cfg.Button==3;gesture.DoubleMs=Math.Min(500,Math.Max(250,(int)N.GetDoubleClickTime()));
         if(source!=null){source.Button=cfg.Button;source.Key=CurrentKey;source.Enabled=Online&&panel==null&&!output.Dirty;
 #if LOCAL_PIPELINE
         source.Enabled=false;
 #endif
-}RefreshTray();}
+}SyncProbe();RefreshTray();}
     void Reset(string why,bool restore){if(resetting)return;resetting=true;
         try{testing=retrying=false;if(source!=null){source.Enabled=false;source.Reset();}matcher.Clear();verify=null;var closing=panel;panel=null;gesture.Reset();speakingWindow=speakingFocus=IntPtr.Zero;last=why;
             if(!output.Release()){last="按键释放受阻，请手按再松开目标键";releaseRetry=N.Now+150;}
@@ -106,7 +114,7 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
     }
     bool StillSpeakingHere(){int pid;return N.GetForegroundWindow()==speakingWindow&&N.Focus(speakingWindow,out pid)==speakingFocus;}
     void Pump(){if(exiting||resetting)return;long now=N.Now;
-        if(now>=nextTheme){LoadArt();RefreshTray();}
+        if(now>=nextTheme){Look.Refresh();LoadArt();RefreshTray();}
         if(output.Dirty&&!testing&&!retrying&&!gesture.Speaking&&now>=releaseRetry){releaseRetry=now+200;if(output.Release()){last="按键已释放";Apply();}}
         if(!gesture.Speaking&&!testing&&!retrying)source.Key=CurrentKey;
         if((gesture.Speaking||retrying)&&(!Online||!N.DefaultDesktop()))Reset("监听或桌面已中断",false);
@@ -174,7 +182,7 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
                 if(!parked.CanRetry){parked.Activate();last="请先复制或关闭上次听写";return false;}
                 parked.Dismiss(false);parked=null;
             }
-            var c=new Capture(s.T.Window);var chord=activeChord;panel=c;
+            Look.Refresh();var c=new Capture(s.T.Window);var chord=activeChord;panel=c;
             c.Retry=()=>ResumeCapture(c,chord);c.StopRetry=StopPanelRetry;
             c.Cancel=restore=>CloseCapture(c,restore,"临时听写已取消");
             c.Result=reason=>CloseCapture(c,true,reason);
@@ -225,8 +233,8 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
 #endif
         "已发送一次普通 Enter":"回车未成功，错误 "+output.Error;}
     public void Emergency(){if(!exiting){paused=true;Reset("异常已暂停，请重新检测",false);}}
-    public void Quit(){if(exiting)return;exiting=true;timer.Stop();Reset("退出",false);source.Dispose();probe.Dispose();if(diag!=null&&!diag.IsDisposed)diag.Close();
+    public void Quit(){if(exiting)return;exiting=true;if(themeHooked){SystemEvents.UserPreferenceChanged-=OnPreferenceChanged;themeHooked=false;}timer.Stop();Reset("退出",false);source.Dispose();probe.Dispose();if(diag!=null&&!diag.IsDisposed)diag.Close();
         if(settings!=null&&!settings.IsDisposed)settings.Close();if(access!=null&&!access.IsDisposed)access.Close();
-        for(int i=0;i<3&&output.Dirty;i++)output.Release();tray.Visible=false;tray.Dispose();menu.Dispose();DisposeArt();sink.Dispose();timer.Dispose();ExitThread();}
+        for(int i=0;i<3&&output.Dirty;i++)output.Release();tray.Visible=false;tray.Dispose();menu.Dispose();if(theme!=null){theme.Dispose();theme=null;}DisposeArt();sink.Dispose();timer.Dispose();ExitThread();}
 }
 }
