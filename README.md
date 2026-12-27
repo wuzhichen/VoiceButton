@@ -4,7 +4,7 @@
 
 按住鼠标滚轮说话，松开成文。短按保留原生点击，同一编辑框内双击触发一次普通 Enter。转写由外部输入法或语音工具负责。VoiceButton 不录音、不上传输入内容。
 
-**一个产品、两套原生实现。** 在两台机器的 T3 Code 中都打开仓库根目录。已导入 Windows 1.0.0 和 macOS 0.2.1。**后续两端界面、交互、文案及图标以 Mac 0.2.1 为准**。Windows 当前仍保留原版，迁移清单见 [双端验收](docs/parity.md)。
+**一个产品、两套原生实现。** 在两台机器的 T3 Code 中都打开仓库根目录。两端界面、交互、文案及图标以 macOS 0.2.1 为准。Windows 开发版已接入新设计，仍待[双端验收](docs/parity.md)。下方 Windows 下载链接仍为原版 1.0.0。
 
 ## 运行与开发
 
@@ -13,7 +13,7 @@
 - **两端共用**：[行为参数](shared/behavior.json) · [20 组手势测试](shared/tests/GestureVectors.json) · [视觉源数据](shared/design/tokens.json) · [一致性验收](docs/parity.md) · [Agent 规则](AGENTS.md)。
 
 ~~~powershell
-# 在 Windows 仓库根目录编译并运行 20 个共享场景和 35 个额外检查
+# 在 Windows 仓库根目录运行 20 个共享场景和 56 个额外检查；另编译桌面测试工具
 .\apps\windows\build.ps1 -Test -DesktopTest
 # 首次查看诊断；不会安装服务
 .\apps\windows\build\VoiceButton.exe --diagnose
