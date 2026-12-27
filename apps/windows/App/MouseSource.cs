@@ -48,7 +48,7 @@ internal sealed class MouseSource:NativeWindow,IDisposable {
         stats.RawOk=N.RegisterMouse(Handle);hook=N.SetWindowsHookEx(14,callback,N.GetModuleHandle(null),0);
         if(hook==IntPtr.Zero)Error=Marshal.GetLastWin32Error();stats.HookOk=hook!=IntPtr.Zero;
         fg=N.SetWinEventHook(3,3,IntPtr.Zero,changes,0,0,0);focus=N.SetWinEventHook(0x8005,0x8005,IntPtr.Zero,changes,0,0,0);
-        ime=N.SetWinEventHook(0x8027,0x8029,IntPtr.Zero,changes,0,0,0);EventsOk=fg!=IntPtr.Zero&&focus!=IntPtr.Zero;
+        ime=N.SetWinEventHook(0x8027,0x8029,IntPtr.Zero,changes,0,0,0);EventsOk=fg!=IntPtr.Zero&&focus!=IntPtr.Zero&&ime!=IntPtr.Zero;
         Notify(SignalType.Ready);if(!closing)Application.Run();
     }catch(Exception){Error=-1;Notify(SignalType.Cancel);}finally{
         Enabled=false;if(hook!=IntPtr.Zero)N.UnhookWindowsHookEx(hook);if(stats.RawOk)N.RegisterMouse(IntPtr.Zero);

@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 const file = name => new URL('../'+name,import.meta.url);
 const text = name => readFileSync(file(name),'utf8');
 const read = name => JSON.parse(text(name));
-const ui=read('shared/design/tokens.json'), rules=read('shared/behavior.json');
+const target=read('shared/design/tokens.json');
+const ui=read('shared/design/windows-1.0.0.json'), rules=read('shared/behavior.json');
 const {cases,defaults}=read('shared/tests/GestureVectors.json');
 const cs=name=>text('apps/windows/App/'+name+'.cs');
 const menu=cs('Program'), diag=cs('Diagnostics'), capture=cs('Capture'), engine=cs('Gesture'), config=cs('Settings');
@@ -35,30 +36,97 @@ includes(engine,'tailUntil=t+'+rules.interaction.tailGuardMs);
 includes(engine,'quiet>='+rules.capture.quietMs);
 includes(engine,'elapsed>='+rules.capture.minAfterUpMs);
 includes(engine,'elapsed>='+rules.capture.settleTimeoutMs);
-includes(text('apps/windows/build.ps1'),'$shared\\design\\VoiceButton.ico');
+const ico='Assets\\VoiceButton.ico';
+includes(text('apps/windows/build.ps1'),'/win32icon:$root\\'+ico);
+includes(text('apps/windows/VoiceButton.csproj'),'<ApplicationIcon>'+ico+'</ApplicationIcon>');
+const generator=text('apps/windows/Assets/MakeIcon.ps1');
+for(const input of ['tokens.json','$art.asset','$svg.svg.rect']) includes(generator,input);
+// Pin the reproducible Windows export recorded in docs/windows/MacParity-021.md.
+assert.equal(createHash('sha256').update(readFileSync(file('apps/windows/Assets/VoiceButton.ico'))).digest('hex'),
+  'e3233ff8c8ba1456a5d822f655efc5a28120e0751d8ecbb8e5af3550c18051ec','Windows ICO changed; verify the export');
 includes(text('apps/windows/build.ps1'),'$shared\\tests\\GestureVectors.json');
 let cursor=menu.indexOf('void Rebuild()');
-for(const [id,label] of ui.menu){
-  if(id==='status'||id==='lastAction')continue;
-  const next=menu.indexOf('"'+label, cursor);
-  assert.ok(next>cursor,'menu label/order: '+id);cursor=next;
+const menuEnd=menu.indexOf('void Help()',cursor);
+assert.ok(cursor>=0 && menuEnd>cursor);
+for(const label of target.menu){
+  const next=menu.indexOf('"'+label.replace('访达','资源管理器'), cursor);
+  assert.ok(next>cursor && next<menuEnd,'Windows menu label/order: '+label);cursor=next;
 }
+for(const label of ['右侧修饰键使用扫描码','本机诊断与练习…','重置按键状态']) includes(menu,label);
+const winSettings=cs('VoiceSettings'), winAccess=cs('Permissions');
+for(const s of target.settings) includes(winSettings,s.replace('右 Option','右 Alt'));
+includes(cs('Routing'),'Modes={'+target.modes.map(s=>JSON.stringify(s)).join(',')+'}');
+for(const s of ['鼠标监听','焦点与组字','可用','不可用','查看诊断','重新检测','关闭']) includes(winAccess,s);
+includes(winAccess,'i*'+target.layout.permissions.rowHeight);
 for(const s of ui.diagnostics)includes(diag,s);
-for(const s of ui.capture)includes(capture,s);
-for(const [component,view] of [[diag,ui.layout.diagnostics],[capture,ui.layout.capture]]){
+for(const s of ['松开后自动复制到剪贴板','等待输入法提交文字…','手动复制','Esc 取消','剪贴板已变化'])includes(capture,s);
+for(const [component,view] of [[diag,ui.layout.diagnostics],[capture,target.layout.capture],
+  [winSettings,target.layout.settings],[winAccess,target.layout.permissions]]){
   includes(component,'Look.Form(this,'+view.width+','+view.height+',');
-  includes(component,view.editor.join(','));
+  if(view.editor)includes(component,view.editor.join(','));
 }
-for(const [name,value] of Object.entries(ui.palette)){
-  if(name==='button'){includes(diag,'Color.White');continue;}
-  const rgb=value.substring(1).match(/../g).map(v=>parseInt(v,16));
-  includes(diag,'FromArgb('+rgb.join(',')+')');
+// The archived palette belongs to the immutable 1.0.0 release, not the active desktop theme.
+assert.deepEqual(ui.palette,{
+  ink:'#1C2E38',secondary:'#4C606E',accent:'#047869',surface:'#F5F8FA',
+  positive:'#DEF4EE',border:'#C3D3DA',button:'#FFFFFF'
+},'Windows 1.0.0 palette drift');
+const surfaces=cs('Surfaces'), popup=cs('TrayMenu');
+const menuRoles={Bg:'Paper',Ink:'Ink',Soft:'Muted',Line:'Line',Hover:'Hover',Accent:'Accent'};
+for(const role of ['Bg','Ink','Soft','Field','Line','Hover','Pressed','Accent','OnAccent']){
+  const pair=target.windowsTheme[role];
+  assert.equal(pair.length,2,role);
+  const levels=pair.map(hex=>{
+    assert.match(hex,/^#([A-F0-9]{2})\1\1$/,role+' must use a neutral gray');
+    return parseInt(hex.slice(1,3),16);
+  });
+  includes(diag,role+'=Tone('+levels.join(',')+',');
+  if(menuRoles[role])includes(popup,menuRoles[role]+'=Tone('+levels.join(',')+')');
 }
-for(const state of ['paused','speaking']){
-  const rgb=ui.icon[state].substring(1).match(/../g).map(v=>parseInt(v,16));
-  includes(menu,'FromArgb('+rgb.join(',')+')');
+includes(menu,'new TrayMenu(Look.Dark)');
+includes(diag,'f.BackColor=Bg');
+includes(diag,'Surface.Corners(f)');
+includes(surfaces,'caption=ColorTranslator.ToWin32(c.BackColor)');
+includes(surfaces,'DwmSetWindowAttribute(c.Handle,35,ref caption,4)');
+includes(surfaces,'edit.BackColor=Look.Field');
+includes(winSettings,'save.BackColor=Look.Accent');
+console.log('OK: Windows 1.0.0 palette, current light/dark surfaces, menu and title bar.');
+const tray=cs('StatusArt');
+includes(tray,'Frames='+JSON.stringify(target.status.frames).replaceAll('[','{').replaceAll(']','}'));
+includes(tray,'FrameMs='+target.status.frameMs+';');
+for(const s of ['Color.Black','Color.White','Interval=StatusArt.FrameMs','speaking?frame:paused?-2:attention?-3:-1',
+  'animate=StatusArt.Animate','if(!speaking||!animate)frame=0','pulse.Enabled=speaking&&animate']) includes(tray,s);
+console.log('OK: '+cases.length+' shared cases, Windows ICO, tray, menu, settings, permissions, capture, diagnostics and gesture defaults.');
+const swift = name => text('apps/macos/'+name+'.swift');
+const main = swift('main'), settings = swift('VoiceSettings'), access = swift('Permissions'), art = swift('IconArt');
+assert.equal(target.appName,rules.product);
+const svg = text('shared/design/'+target.icon.asset);
+assert.equal(svg,text('apps/macos/VoiceButton-Icon.svg'),'Mac SVG and product master differ');
+for(const color of [target.icon.background,target.icon.ink,target.icon.wave]) includes(svg,color.toLowerCase());
+includes(svg,'viewBox="0 0 '+target.icon.canvas+' '+target.icon.canvas+'"');
+includes(art,'['+target.icon.halfHeights.join(',')+'].enumerated()');
+includes(art,JSON.stringify(target.status.frames));
+includes(main,'timeInterval:'+target.status.frameMs/1000+',');
+includes(main,'accessibilityDisplayShouldReduceMotion');
+for(const [source,view] of [[settings,target.layout.settings],[access,target.layout.permissions],[main,target.layout.capture]]){
+  includes(source,'width:'+view.width+',height:'+view.height+')');
 }
-console.log('OK: '+cases.length+' shared cases, Windows menu/labels/layout/colors, gesture defaults.');
+includes(settings,'place(scroll,'+target.layout.settings.editor.join(',')+')');
+const [x,y,w,h]=target.layout.capture.editor;
+includes(main,'x:'+x+',y:'+(target.layout.capture.height-y-h)+',width:'+w+',height:'+h);
+for(const label of target.settings) includes(settings,label);
+for(const label of target.permissions) includes(access,label);
+includes(swift('VoiceKeys'),JSON.stringify(target.modes));
+let offset=main.indexOf('func menuNeedsUpdate');
+assert.ok(offset>=0);
+for(const label of target.menu){
+  const next=main.indexOf('"'+label,offset);
+  assert.ok(next>offset,'macOS menu order: '+label);offset=next;
+}
+includes(main,'"hold":'+defaults.holdMs+',"trigger":'+rules.defaults.mouseButton);
+includes(main,'testing ? '+defaults.doubleMs/1000+' :');
+includes(main,'blockedUntil=released+'+defaults.cooldownMs/1000);
+includes(main,'deadline:.now()+'+defaults.recheckMs/1000+')');
+console.log('OK: '+target.baseline+' reference icon, status frames, settings, permissions, menu, gesture defaults.');
 for(const platform of ['windows','macos']){
   const folder='releases/'+platform+'/';
   for(const entry of readdirSync(file(folder),{withFileTypes:true})){
@@ -76,4 +144,4 @@ for(const platform of ['windows','macos']){
     for(const name of readdirSync(file(base)))if(/\.(exe|zip|dmg)$/i.test(name))assert.ok(hashes.has(name),'Missing checksum: '+base+name);
   }
 }
-console.log('Not covered: native macOS UI, real hardware and microphone. See docs/parity.md.');
+console.log('Not covered: native UI, real hardware and microphone. See docs/parity.md.');

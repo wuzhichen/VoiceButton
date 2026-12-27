@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>VoiceButton</string>
+<key>CFBundleDisplayName</key><string>VoiceButton</string>
+<key>CFBundleIdentifier</key><string>local.voicebutton.mac</string>
+<key>CFBundleExecutable</key><string>VoiceButton</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.2.1</string>
+<key>CFBundleVersion</key><string>5</string>
+<key>CFBundleIconFile</key><string>VoiceButton.icns</string>
+<key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>LSUIElement</key><true/>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+<key>NSInputMonitoringUsageDescription</key><string>仅用于识别鼠标发出的按下和松开信号。</string>
+</dict></plist>

@@ -25,7 +25,7 @@ internal class Tests:IEffects {
     void Advance(long to){Require(to>=time,"non-monotonic");while(time<to){time=Math.Min(to,time+5);g.Tick(time,p,f);}}
     void Start(Map cfg){sink=new LocalEdit();var _=sink.Handle;
         bool password=Flag(cfg,"password",false);g=new Gesture(this){AllowDouble=Flag(cfg,"doubleEnabled",true)};
-        f=new Target{Id="editor-A",Window=(IntPtr)1,Focus=(IntPtr)2,Hit=(IntPtr)2,Pid=9,Valid=!password,Voice=!password,OverEditor=true,Edit=Flag(cfg,"editable",true),Busy=Flag(cfg,"physicalAlt",false)};}
+        f=new Target{Id="editor-A",Window=(IntPtr)1,Focus=(IntPtr)2,Hit=(IntPtr)2,Pid=9,Layout=123,Selection=false,Valid=!password,Voice=!password,OverEditor=true,Edit=Flag(cfg,"editable",true),Busy=Flag(cfg,"physicalAlt",false)};}
     void Run(Map data,Map defs){var init=data.ContainsKey("initial")?(Map)data["initial"]:new Map();Start(init);
         g.Hold=Num(defs["holdMs"]);g.DoubleMs=Num(defs["doubleMs"]);
         foreach(object[] ev in (object[])data["events"]){Advance(Num(ev[0]));string type=(string)ev[1];object arg=ev.Length>2?ev[2]:null;int dev=arg!=null&&arg.ToString()=="B"?2:1;
@@ -46,6 +46,58 @@ internal class Tests:IEffects {
     static Signal Sig(SignalType t,long at,int dev){return new Signal{Type=t,At=at,Device=dev};}
     static void Extra(string dir){
         Check("x64 INPUT / RAWINPUT / header / mouse hook layout",N.Size==40&&Marshal.SizeOf(typeof(N.Raw))==48&&N.HeadSize==24&&Marshal.SizeOf(typeof(N.MouseLL))==32);
+        using(var popup=new ContextMenuStrip{Font=new Font("Microsoft YaHei UI",9.5f)}){
+            var row=new TrayRow("资源管理器空白区域听写并复制","\uE838","",true){Checked=true};
+            var title=new TrayRow("VoiceButton"){State="已启用",Recent="等待操作",Route="纯快捷键 · 右 Alt",Enabled=false};
+            popup.Items.Add(title);popup.Items.Add(row);
+            foreach(bool dark in new[]{false,true}){
+                new TrayMenu(dark).Apply(popup);
+                var handle=popup.Handle;popup.PerformLayout();popup.Size=popup.GetPreferredSize(Size.Empty);
+                using(var bitmap=new Bitmap(popup.Width,popup.Height))popup.DrawToBitmap(bitmap,new Rectangle(Point.Empty,bitmap.Size));
+                Check("tray menu bounds and check state "+(dark?"dark":"light"),row.Checked&&row.Width<=popup.Width&&row.Height>=row.Font.Height&&title.Width<=popup.Width);
+            }
+        }
+        Check("Explorer blank pane inside file view",Probe.FileSurface("CabinetWClass","DirectUIHWND",System.Windows.Automation.ControlType.Pane,true));
+        Check("Explorer other pane excluded",!Probe.FileSurface("CabinetWClass","DirectUIHWND",System.Windows.Automation.ControlType.Pane,false));
+        Check("Explorer address and rename excluded",!Probe.FileSurface("CabinetWClass","Edit",System.Windows.Automation.ControlType.Edit,true)&&!Probe.FileSurface("CabinetWClass","DirectUIHWND",System.Windows.Automation.ControlType.Edit,true));
+        Check("non Explorer window excluded",!Probe.FileSurface("Other","DirectUIHWND",System.Windows.Automation.ControlType.List,true));
+        var shell=new Tests();shell.Start(new Map());
+        try{
+            shell.f.Shell=true;shell.f.Edit=false;shell.f.Selection=true;shell.f.Id="shell-view";
+            shell.g.Down(0,shell.p,1,shell.f.Copy(),10);shell.Advance(220);
+            bool heldInView=shell.held;
+            shell.g.Up(220,shell.p,1,shell.f.Copy());shell.Advance(1000);
+            Check("Explorer hold releases once without click or Enter",heldInView&&shell.released==1&&shell.pairs==0&&shell.sink.Downs==0);
+        }finally{shell.sink.Dispose();}
+        if(!SystemInformation.HighContrast){
+            var theme=new TrayMenu(Look.Dark);
+            Check("neutral title, window and menu palette",Look.Bg.R==Look.Bg.G&&Look.Bg.G==Look.Bg.B&&theme.Paper==Look.Bg&&theme.Ink==Look.Ink&&theme.Hover==Look.Hover&&theme.Accent==Look.Accent);
+            Check("legible primary and editor colors",Math.Abs(Look.Accent.R-Look.OnAccent.R)>160&&Math.Abs(Look.Field.R-Look.Ink.R)>160);
+        }
+        bool glyphs=true;
+        foreach(var color in new[]{Color.White,Color.Black})
+        for(int i=-3;i<10;i++)using(var icon=StatusArt.Glyph(i,color))glyphs&=icon.Width==40&&icon.Height==40;
+        Check("light and dark glyphs, 10 frames at 95 ms",glyphs&&StatusArt.Frames.GetLength(0)==10&&StatusArt.FrameMs==95);
+        using(var icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath))
+            Check("embedded Windows application icon",icon!=null&&icon.Width>0);
+        var unknown=new Target{Id="local",Valid=true,Layout=123,Edit=true,OverEditor=true};
+        Check("missing selection provider disables Enter",!unknown.Editor);
+        Check("tool discovery labels",InputSource.Provider("WeType")==0&&InputSource.Provider("Wispr Flow")==5&&InputSource.Provider("unknown")==-1);
+        Check("record sided modifier",Recorder.Physical(18,1L<<24)==165&&Recorder.Physical(17,0)==162&&Recorder.Physical(16,0x360000)==161);
+        Shortcut recorded;var rec=new Recorder();
+        Check("recorder waits for all ups and ignores repeats",!rec.Edge(163,true,out recorded)&&!rec.Edge(119,true,out recorded)&&!rec.Edge(119,true,out recorded)&&!rec.Edge(119,false,out recorded)&&rec.Edge(163,false,out recorded)&&recorded.ToString()=="右 Ctrl + F8");
+        Check("escape cancels recording",new Recorder().Edge(27,true,out recorded)&&recorded==null);
+        using(var form=new VoiceSettings(new Routing{Legacy=165},0,()=>{},(c,e)=>false,()=>true,r=>false))
+        using(var access=new Permissions(()=>false,()=>true,()=>false,()=>{},()=>{}))
+        using(var panel=new Capture(IntPtr.Zero)){
+            var boxes=new List<ComboBox>();
+            foreach(Control ctrl in form.Controls)if(ctrl is ComboBox)boxes.Add((ComboBox)ctrl);
+            Check("offline default key and editor",boxes.Count==3&&boxes[0].SelectedIndex==0&&boxes[2].SelectedItem.ToString()=="右 Alt"&&access.Controls.Count>=10&&panel.Edit.Multiline);
+            boxes[0].SelectedIndex=2;boxes[1].SelectedIndex=1;
+            Check("no silent fallback for new tool",boxes[2].SelectedIndex==0);
+            boxes[0].SelectedIndex=0;
+            Check("direct key preserved after tool switch",boxes[2].SelectedItem.ToString()=="右 Alt");
+        }
         var d=N.Key(165,true,true);var u=N.Key(165,false,true);
         Check("E0 38 one down + up",d.u.k.scan==0x38&&d.u.k.vk==0&&d.u.k.flags==9&&u.u.k.flags==11&&u.u.k.extra==N.Tag);
         Check("VK_RMENU fallback",N.Key(165,true,false).u.k.vk==165&&N.Key(165,true,false).u.k.flags==1);
@@ -64,11 +116,12 @@ internal class Tests:IEffects {
         match.Add(Sig(SignalType.Down,20,0));Check("raw missing -> no identity",match.Next(25,false)==null&&match.Next(51,false).Device==0);
         match.Add(Sig(SignalType.Up,55,0));Check("release does not wait",match.Next(55,true).Device==0);
         match.Add(Sig(SignalType.RawDown,75,7));match.Add(Sig(SignalType.RawDown,76,8));match.Add(Sig(SignalType.Down,77,0));Check("ambiguous devices",match.Next(77,false).Device==0);
-        foreach(string mode in new[]{"selection","ime","shift","expired","off target","unknown device","window switched","cancel after second up","drag out and back","repeat down"}){
+        foreach(string mode in new[]{"layout changed","unknown layout","selection","ime","shift","expired","off target","unknown device","window switched","cancel after second up","drag out and back","repeat down"}){
             var t=new Tests();t.Start(new Map());try{int device=mode=="unknown device"?0:1;
                 t.g.Down(0,t.p,device,t.f.Copy(),10);t.Advance(50);t.g.Up(50,t.p,device,t.f.Copy());t.Advance(140);t.g.Down(140,t.p,device,t.f.Copy(),10);
                 if(mode=="drag out and back"){t.g.Move(new Point(15,0));t.g.Move(t.p);}if(mode=="repeat down")t.g.Down(150,t.p,device,t.f.Copy(),10);
                 t.Advance(200);t.g.Up(200,t.p,device,t.f.Copy());if(mode=="selection")t.f.Selection=true;if(mode=="ime")t.f.Compose=true;
+                if(mode=="layout changed")t.f.Layout=456;if(mode=="unknown layout")t.f.Layout=0;
                 if(mode=="shift")t.f.Busy=true;if(mode=="expired")t.f.Valid=false;if(mode=="off target")t.f.OverEditor=false;
                 if(mode=="window switched")t.f.Window=(IntPtr)3;if(mode=="cancel after second up")t.g.Reset();
                 t.Advance(1500);Check(mode,t.pairs==(mode=="repeat down"?1:0)&&!t.g.Pending);
@@ -77,6 +130,26 @@ internal class Tests:IEffects {
         var tail=new Tests();tail.Start(new Map());tail.g.Down(0,tail.p,1,tail.f.Copy(),10);tail.Advance(660);tail.g.Up(660,tail.p,1,tail.f.Copy());tail.g.Down(675,tail.p,1,tail.f.Copy(),10);tail.g.Up(700,tail.p,1,tail.f.Copy());tail.Advance(1800);Check("tail ghost blocked",tail.sink.Downs==0&&tail.pairs==0);tail.sink.Dispose();
         string file=Path.Combine(dir,"test-"+Guid.NewGuid().ToString("N")+".ini");try{var c=new Settings();bool ok=c.Save(file);c.Hold=350;c.Button=5;c.Key=163;c.Guard=false;c.Double=false;c.Shell=false;c.Scan=false;ok=ok&&c.Save(file);var r=Settings.Load(file);
             if(!ok)Log("Config IO error: "+c.LastSaveError.ToString("X8"));Check("settings replace + reload",ok&&r.Button==5&&r.Hold==350&&r.Key==163&&!r.Double&&!r.Guard&&!r.Shell&&!r.Scan);
+            File.WriteAllText(file,"key=163\nscan=0\n");r=Settings.Load(file);
+            Check("legacy direct key",r.Routes.Resolve(0).Primary==163&&!r.Scan);
+            var route=r.Routes;
+            route.Mode=Mapping.Follow;route.Assign(123,Shortcut.Create(163,165,119));
+            Check("unassigned and unknown source",route.Resolve(0)==null&&route.Resolve(456)==null);
+            var frozen=route.Resolve(123);route.Mode=Mapping.Fixed;route.Tool=3;route.Assign(0,Shortcut.Create(117));
+            Check("fixed ignores input source",route.Resolve(123).Primary==117&&route.Resolve(456).Primary==117);
+            var draft=route.Copy();draft.Assign(0,Shortcut.Create(120));
+            Check("cancel draft",route.Resolve(0).Primary==117);
+            ok=r.Save(file);r=Settings.Load(file);
+            Check("fixed reload",ok&&r.Routes.Mode==Mapping.Fixed&&r.Routes.Tool==3&&r.Routes.Resolve(0).Primary==117);
+            r.Routes.Mode=Mapping.Follow;
+            Check("follow reload",r.Routes.Resolve(123).ToString()==frozen.ToString());
+            Check("reject unsafe bindings",Shortcut.Create(13)==null&&Shortcut.Create(65)==null&&Shortcut.Create(164,115)==null&&Shortcut.Create(163,13)==null&&Shortcut.Create(165,165)==null);
+            var edges=new List<N.INPUT>();var output=new Output(new Metrics(),a=>{edges.AddRange(a);return (uint)a.Length;});
+            ok=output.Press(frozen,true);route.Assign(0,Shortcut.Create(120));
+            Check("release frozen chord in reverse with E0 scans",ok&&!output.Press(frozen,false)&&output.Release()&&output.Release()&&edges.Count==6&&edges[3].u.k.vk==119&&edges[4].u.k.scan==0x38&&edges[4].u.k.flags==11&&edges[5].u.k.scan==0x1d&&edges[5].u.k.flags==11);
+            int calls=0;edges.Clear();
+            output=new Output(new Metrics(),a=>{calls++;if(calls==1)return 2U;if(calls==2)return 0U;edges.AddRange(a);return 1U;});
+            Check("partial injection rollback and retry",!output.Press(frozen,false)&&output.Dirty&&output.Release()&&!output.Dirty&&edges.Count==2&&edges[0].u.k.vk==165&&edges[1].u.k.vk==163);
             File.WriteAllText(file,"hold=1\nbutton=1\nkey=13\n");r=Settings.Load(file);Check("invalid settings",r.Hold==180&&r.Button==3&&r.Key==165);
         }finally{if(File.Exists(file))File.Delete(file);}
     }

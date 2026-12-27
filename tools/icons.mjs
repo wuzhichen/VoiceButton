@@ -1,7 +1,7 @@
-// Node 18+. Windows 1.0.0 artwork and SVG references only. Keep the existing Mac artwork on its own machine.
+// Node 18+. Windows 1.0.0 artwork and SVG references only. Never overwrite the shared macOS reference.
 import {readFileSync, writeFileSync} from 'node:fs';
 const file=name=>new URL('../shared/design/'+name,import.meta.url);
-const {icon:I}=JSON.parse(readFileSync(file('tokens.json'),'utf8'));
+const {icon:I}=JSON.parse(readFileSync(file('windows-1.0.0.json'),'utf8'));
 const verify=process.argv.includes('--check');
 function out(name,bytes){
   const next=Buffer.from(bytes);
@@ -52,7 +52,7 @@ const hex=rgb=>'#'+rgb.map(v=>Math.round(v).toString(16).padStart(2,'0')).join('
 const bars=I.barCenters.map((x,j)=>`M${x} ${I.center-I.halfHeights[j]+I.capInset}V${I.center+I.halfHeights[j]-I.capInset}`).join(' ');
 const margin=Number((I.center-I.cornerRadius-I.flatExtent).toFixed(4));
 const size=I.canvas-2*margin;
-out('VoiceButton.svg',svg(`  <defs><linearGradient id="a" x2="0" y2="1"><stop stop-color="${hex(I.gradientTop)}"/><stop offset="1" stop-color="${hex(I.gradientBottom)}"/></linearGradient></defs>
+out('windows-1.0.0.svg',svg(`  <defs><linearGradient id="a" x2="0" y2="1"><stop stop-color="${hex(I.gradientTop)}"/><stop offset="1" stop-color="${hex(I.gradientBottom)}"/></linearGradient></defs>
   <rect x="${margin}" y="${margin}" width="${size}" height="${size}" rx="${I.cornerRadius}" fill="url(#a)"/>
   <path d="${bars}" stroke="${hex(I.ink)}" stroke-width="${I.radius*2}" stroke-linecap="round"/>`));
 out('paused.svg',svg(`  <circle cx="16" cy="16" r="15" fill="${I.paused}"/><path d="M12 9v14M20 9v14" stroke="white" stroke-width="4"/>`));

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://github.com/wuzhichen/VoiceButton/raw/3e51b8f629d085cedffa81ce9bf763fb2471c77e/shared/design/VoiceButton.svg" width="104" height="104" alt="VoiceButton 鼠标与声波图标">
+  <img src="shared/design/VoiceButton.svg" width="104" height="104" alt="VoiceButton 鼠标与声波图标">
 </p>
 <h1 align="center">VoiceButton</h1>
 <p align="center"><strong>让普通鼠标也有语音键。</strong></p>
@@ -13,8 +13,8 @@ VoiceButton 是一款辅助工具，把输入法或听写软件的「按住说�
 
 | 平台 | 安装包 | 首次设置 |
 | :--- | :--- | :--- |
-| macOS 13+ · Apple 芯片 | [0.2.1 · ZIP](https://github.com/wuzhichen/VoiceButton/raw/3e51b8f629d085cedffa81ce9bf763fb2471c77e/releases/macos/0.2.1/VoiceButton-macOS-0.2.1-arm64.zip) | 开启辅助功能和输入监控，在菜单栏选择「语音工具与快捷键」，默认右 Option。[使用说明](https://github.com/wuzhichen/VoiceButton/blob/3e51b8f629d085cedffa81ce9bf763fb2471c77e/apps/macos/Usage.md) |
-| Windows 10/11 · x64 | [1.0.0 · EXE](https://github.com/wuzhichen/VoiceButton/raw/main/releases/windows/1.0.0/VoiceButton.exe) | 在微信输入法里把「按住说话」设为右 Alt，右键托盘图标调整设置。[使用说明](apps/windows/README.md) |
+| macOS 13+ · Apple 芯片 | [0.2.1 · ZIP](https://github.com/wuzhichen/VoiceButton/raw/main/releases/macos/0.2.1/VoiceButton-macOS-0.2.1-arm64.zip) | 开启辅助功能和输入监控，在菜单栏选择「语音工具与快捷键」，默认右 Option。[使用说明](apps/macos/Usage.md) |
+| Windows 10/11 · x64 | [1.0.0 · EXE](https://github.com/wuzhichen/VoiceButton/raw/main/releases/windows/1.0.0/VoiceButton.exe) | 在微信输入法里把「按住说话」设为右 Alt，右键托盘图标调整设置。[1.0.0 使用说明](https://github.com/wuzhichen/VoiceButton/blob/d0d0a90669d17815a7d8134577d545d982e65165/apps/windows/README.md) |
 
 Mac 版为本地签名，未经 Apple 公证。Windows 版需要 .NET Framework 4.8 或更高版本，未经商业代码签名。
 
@@ -28,16 +28,18 @@ Mac 版为本地签名，未经 Apple 公证。Windows 版需要 .NET Framework 
 
 ## 双端开发
 
-macOS 使用 Swift / AppKit，Windows 使用 C# / WinForms 和 Win32。两端以 [Mac 0.2.1 的图标](https://github.com/wuzhichen/VoiceButton/blob/3e51b8f629d085cedffa81ce9bf763fb2471c77e/shared/design/VoiceButton.svg)、[界面参数](https://github.com/wuzhichen/VoiceButton/blob/3e51b8f629d085cedffa81ce9bf763fb2471c77e/shared/design/tokens.json) 和 [交互规范](shared/behavior.json) 为准。Windows 1.0.0 仍保留原版界面。
+macOS 使用 Swift / AppKit，Windows 使用 C# / WinForms 和 Win32。两端以 [Mac 0.2.1 的图标](shared/design/VoiceButton.svg)、[界面参数](shared/design/tokens.json) 和 [交互规范](shared/behavior.json) 为准。
 
-- [Mac 源码与构建](https://github.com/wuzhichen/VoiceButton/blob/3e51b8f629d085cedffa81ce9bf763fb2471c77e/apps/macos/README.md) · [Mac 验证记录](https://github.com/wuzhichen/VoiceButton/blob/3e51b8f629d085cedffa81ce9bf763fb2471c77e/docs/macos/README.md) · [双端验收清单](https://github.com/wuzhichen/VoiceButton/blob/3e51b8f629d085cedffa81ce9bf763fb2471c77e/docs/parity.md)
-- [Windows 构建](docs/windows/Development.md) · [Windows 实机记录](docs/windows/TestReport-1.0.0.md) · [Windows 适配分支](https://github.com/wuzhichen/VoiceButton/tree/win/mac-parity-021)
-- [20 个共享手势场景](shared/tests/GestureVectors.json) · [协作约定](https://github.com/wuzhichen/VoiceButton/blob/3e51b8f629d085cedffa81ce9bf763fb2471c77e/AGENTS.md)
+Windows 主分支已加入三种语音快捷键模式、录制与本地试说、新托盘菜单和深浅色主题。上方下载的 Windows 1.0.0 仍使用原版界面，新功能待实机验收后发布。
+
+- [Mac 源码与构建](apps/macos/README.md) · [Mac 验证记录](docs/macos/README.md) · [双端验收清单](docs/parity.md)
+- [Windows 开发版说明](apps/windows/README.md) · [Windows 构建](docs/windows/Development.md) · [1.0.0 实机记录](docs/windows/TestReport-1.0.0.md) · [迁移记录](docs/windows/MacParity-021.md) · [菜单与主题验证](docs/windows/TrayMenu.md)
+- [20 个共享手势场景](shared/tests/GestureVectors.json) · [协作约定](AGENTS.md)
 
 <details>
 <summary>在仓库根目录构建与检查</summary>
 
-Mac 版请先检出 [包含 macOS 0.2.1 的代码](https://github.com/wuzhichen/VoiceButton/tree/3e51b8f629d085cedffa81ce9bf763fb2471c77e)。
+两端均从 `main` 构建。macOS 使用终端：
 
 ~~~sh
 bash apps/macos/test.sh

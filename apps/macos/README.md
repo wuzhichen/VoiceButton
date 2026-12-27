@@ -1,11 +1,18 @@
-# macOS 接入目录
+# VoiceButton 0.2.1 · macOS
 
-由 Mac 上的 T3 Code 从最新已验证工程导入源码、已有图标与构建脚本，保留原工程，不复制 .git、缓存、用户数据和签名材料。不要用旧交接包覆盖新版，不从 Windows 生成 Mac 资源。
+Swift / AppKit，macOS 13+、Apple 芯片。请从仓库根目录开发，遵循 [协作规则](../../AGENTS.md)。[原版使用说明](Usage.md) · [验证报告](../../docs/macos/README.md) · [本机试用包](../../releases/macos/0.2.1/VoiceButton-macOS-0.2.1-arm64.zip)。归档仅有本地 ad hoc 签名，未经 Apple 公证。不要并行启动两份应用。
 
-~~~sh
-git clone https://github.com/wuzhichen/VoiceButton.git
-cd VoiceButton
-git switch -c mac/import-native
-~~~
+```sh
+# 安装 Xcode 命令行工具后，在仓库根执行
+bash apps/macos/test.sh    # 构建、签名、原生自检、20 个共享手势场景
+node tools/icons.mjs --check
+node tools/check.mjs
+```
 
-两台机器都打开仓库根目录，参见 [AGENTS.md](../../AGENTS.md)。源码放在本目录，已构建的 .app 在 Mac 上用 ditto 打成 ZIP，和 SHA256SUMS 一起放入 releases/macos/<版本>/，测试记录放 docs/macos/。先按 [双端验收](../../docs/parity.md) 对照现有实现，保留各自的原始资产。单独提交 mac/import-native 分支并推送，在 GitHub 合并，不覆盖 Windows 版本。
+只构建和运行自检可用 `bash apps/macos/build.sh`。输出 `apps/macos/build/VoiceButton.app`，不会自动替换已安装应用。首次使用按系统提示开启辅助功能与输入监控。重新编译可能需要重新授权。测试仅在离线练习区进行，双击可能发送消息。
+
+- `main.swift`：IOHID 输入、Quartz 中键保护、菜单、访达听写和自检。`Tests/GestureVectors.swift` 仅随 `-D VECTOR_TESTS` 编入独立测试程序，复用手势处理函数、模拟时钟和延迟复核，不向其他应用发键。
+- `VoiceKeys.swift`、`VoiceDetect.swift`：快捷键、输入源路由、微信格式探测与录制。`VoiceSettings.swift`、`Permissions.swift`：设置、试说和权限状态。
+- `IconArt.swift`、`MakeIcons.swift`：绘制菜单图形与应用图标。`VoiceButton-Icon.svg` 保留原稿，与 [产品图标](../../shared/design/VoiceButton.svg) 同步。改动界面时更新 [共享参数](../../shared/design/tokens.json) 和 [验收清单](../../docs/parity.md)。
+
+发布使用新版本目录，按 [归档规则](../../releases/README.md) 用 ditto 封装并记录 SHA256SUMS。不要提交 build、签名材料或本机用户配置。

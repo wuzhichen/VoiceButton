@@ -3,11 +3,11 @@ using System.Drawing;
 namespace VoiceButton {
 // Only monotonically increasing timestamps enter this state machine. It has one owner thread.
 internal sealed class Target {
-    public IntPtr Window,Focus,Hit; public int Pid; public long Revision;
-    public string Id=""; public bool Valid,Edit,Voice,Shell,Selection,Compose,Busy,OverEditor;
-    public bool Editor {get{return Valid&&Edit&&!Compose&&!Busy&&!Selection&&OverEditor&&Id.Length!=0;}}
-    public bool Same(Target b){return b!=null && Window==b.Window && Focus==b.Focus && Pid==b.Pid && Revision==b.Revision && Id==b.Id;}
-    public bool SameClick(Target b){return b!=null && Window==b.Window && Focus==b.Focus && Pid==b.Pid && Revision==b.Revision && Hit==b.Hit && !b.Busy;}
+    public IntPtr Window,Focus,Hit; public int Pid; public uint Layout; public long Revision;
+    public string Id=""; public bool Valid,Edit,Voice,Shell,Selection=true,Compose,Busy,OverEditor;
+    public bool Editor {get{return Valid&&Layout!=0&&Edit&&!Compose&&!Busy&&!Selection&&OverEditor&&Id.Length!=0;}}
+    public bool Same(Target b){return b!=null && Window==b.Window && Focus==b.Focus && Pid==b.Pid && Layout==b.Layout && Revision==b.Revision && Id==b.Id;}
+    public bool SameClick(Target b){return b!=null && Window==b.Window && Focus==b.Focus && Pid==b.Pid && Layout==b.Layout && Revision==b.Revision && Hit==b.Hit && !b.Busy;}
     public Target Copy(){return (Target)MemberwiseClone();}
 }
 internal sealed class Stroke { public long At; public int Device; public Point Point; public Target T; public double Limit=10; public bool Marked;
