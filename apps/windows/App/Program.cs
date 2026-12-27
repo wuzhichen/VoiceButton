@@ -1,7 +1,6 @@
 using System;
 using System.IO;
 using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.Reflection;
 using System.Threading;
 using System.Windows.Forms;
@@ -32,18 +31,12 @@ internal static class Program {
     }
 }
 internal sealed partial class Controller {
-    NotifyIcon tray;ContextMenuStrip menu;Icon baseIcon,pauseIcon,liveIcon;
-    static Icon Badge(bool live){using(var b=new Bitmap(32,32))using(var g=Graphics.FromImage(b)){
-        g.SmoothingMode=SmoothingMode.AntiAlias;g.Clear(Color.Transparent);using(var bg=new SolidBrush(live?Color.FromArgb(5,141,119):Color.FromArgb(90,105,120)))g.FillEllipse(bg,1,1,30,30);
-        if(live)g.FillEllipse(Brushes.White,9,9,14,14);else{g.FillRectangle(Brushes.White,10,9,4,14);g.FillRectangle(Brushes.White,18,9,4,14);}
-        var h=b.GetHicon();try{using(var i=Icon.FromHandle(h))return (Icon)i.Clone();}finally{N.DestroyIcon(h);}
-    }}
-    void InitTray(){baseIcon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);pauseIcon=Badge(false);liveIcon=Badge(true);
+    NotifyIcon tray;ContextMenuStrip menu;
+    void InitTray(){
+        LoadArt();pulse.Tick+=(o,e)=>{frame=(frame+1)%StatusArt.Frames.GetLength(0);RefreshTray();};
         menu=new ContextMenuStrip{ShowImageMargin=false,ShowCheckMargin=true,Font=new Font("Microsoft YaHei UI",9.5f)};
         menu.Opening+=(o,e)=>{Rebuild();e.Cancel=false;};menu.Items.Add("VoiceButton");
-        tray=new NotifyIcon{Icon=baseIcon,Visible=true,Text="VoiceButton",ContextMenuStrip=menu};tray.MouseClick+=(o,e)=>{if(e.Button==MouseButtons.Left)ShowDiag();};}
-    void RefreshTray(){if(tray==null||exiting)return;tray.Icon=output.Owned!=0?liveIcon:Online?baseIcon:pauseIcon;
-        tray.Text="VoiceButton · "+(output.Owned!=0?"已按下 "+N.KeyName(output.Owned):Online?N.ButtonName(cfg.Button)+" · "+cfg.Hold+" ms · "+N.KeyName(cfg.Key):paused?"已暂停":"未连接");}
+        tray=new NotifyIcon{Icon=icons[0],Visible=true,Text="VoiceButton",ContextMenuStrip=menu};tray.MouseClick+=(o,e)=>{if(e.Button==MouseButtons.Left)ShowDiag();};}
     void Toggle(){paused=!paused;Reset(paused?"只观察，不接管按键":"等待操作",false);}
     void EditSetting(Action change){Reset("应用设置",false);change();Apply();last=cfg.Save(Settings.FileName)?"设置已保存":"保存失败："+cfg.LastSaveError.ToString("X8");}
     ToolStripMenuItem Item(string text,Action action,bool check=false){var i=new ToolStripMenuItem(text){Checked=check,Enabled=action!=null};if(action!=null)i.Click+=(o,e)=>action();menu.Items.Add(i);return i;}

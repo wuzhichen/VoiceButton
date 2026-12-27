@@ -6,7 +6,7 @@ $fx=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 $csc=Join-Path $fx 'csc.exe'
 $out=Join-Path $root 'build'
 [IO.Directory]::CreateDirectory($out) | Out-Null
-$common=@('/nologo','/codepage:65001','/platform:x64','/optimize+','/warn:4','/r:System.dll','/r:System.Core.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll',"/r:$fx\WPF\UIAutomationClient.dll","/r:$fx\WPF\UIAutomationTypes.dll","/r:$fx\WPF\WindowsBase.dll","/win32manifest:$root\app.manifest","/win32icon:$shared\design\VoiceButton.ico")
+$common=@('/nologo','/codepage:65001','/platform:x64','/optimize+','/warn:4','/r:System.dll','/r:System.Core.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll',"/r:$fx\WPF\UIAutomationClient.dll","/r:$fx\WPF\UIAutomationTypes.dll","/r:$fx\WPF\WindowsBase.dll","/win32manifest:$root\app.manifest","/win32icon:$root\Assets\VoiceButton.ico")
 function Compile([string]$file,[string]$main,[string]$target,[string[]]$sources){
   & $csc @common "/target:$target" "/main:VoiceButton.$main" "/out:$out\$file.exe" @sources
   if ($LASTEXITCODE -ne 0) { throw "Compiler failed: $file ($LASTEXITCODE)" }

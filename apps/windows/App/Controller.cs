@@ -62,6 +62,7 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
     }
     bool StillSpeakingHere(){int pid;return N.GetForegroundWindow()==speakingWindow&&N.Focus(speakingWindow,out pid)==speakingFocus;}
     void Pump(){if(exiting||resetting)return;long now=N.Now;
+        if(now>=nextTheme){LoadArt();RefreshTray();}
         if(output.Dirty&&!testing&&!gesture.Speaking&&now>=releaseRetry){releaseRetry=now+200;if(output.Release()){last="按键已释放";Apply();}}
         if(!gesture.Speaking&&!testing)source.Key=CurrentKey;
         if(testing&&(!Online||!N.DefaultDesktop()||N.GetForegroundWindow()!=originalWindow))Reset("本地试说已中断",false);
@@ -83,7 +84,7 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
 #if LOCAL_PIPELINE
                 pt=center;
 #endif
-                if(gesture.Pending&&!matcher.Pending){var f=probe.Current(pt,CurrentKey);gesture.Tick(now,pt,f);}
+                if(gesture.Pending&&!matcher.Pending){var f=probe.Current(pt,CurrentKey);bool before=gesture.Speaking;gesture.Tick(now,pt,f);if(before!=gesture.Speaking)RefreshTray();}
                 if(verify!=null)TryReturn(pt,now);
             }else if(gesture.Pending||verify!=null)Reset("桌面不可访问",false);
             if(gesture.Speaking&&panel==null&&(!StillSpeakingHere()||!N.DefaultDesktop()))Reset("离开原输入位置",false);
@@ -111,7 +112,7 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
         voice++;return true;
 #else
         if(!output.Begin(activeChord,cfg.Scan)){last="无法按下目标键，错误 "+output.Error;return false;}
-        last=activeChord.ToString()+" 已按下";RefreshTray();return true;
+        last=activeChord.ToString()+" 已按下";return true;
 #endif
     }
     public void End(bool normal){
@@ -152,6 +153,6 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
     public void Emergency(){if(!exiting){paused=true;Reset("异常已暂停，请重新检测",false);}}
     public void Quit(){if(exiting)return;exiting=true;timer.Stop();Reset("退出",false);source.Dispose();probe.Dispose();if(diag!=null&&!diag.IsDisposed)diag.Close();
         if(settings!=null&&!settings.IsDisposed)settings.Close();if(access!=null&&!access.IsDisposed)access.Close();
-        for(int i=0;i<3&&output.Dirty;i++)output.Release();tray.Visible=false;tray.Dispose();menu.Dispose();baseIcon.Dispose();pauseIcon.Dispose();liveIcon.Dispose();sink.Dispose();timer.Dispose();ExitThread();}
+        for(int i=0;i<3&&output.Dirty;i++)output.Release();tray.Visible=false;tray.Dispose();menu.Dispose();DisposeArt();sink.Dispose();timer.Dispose();ExitThread();}
 }
 }

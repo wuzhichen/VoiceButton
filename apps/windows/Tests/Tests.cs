@@ -46,6 +46,12 @@ internal class Tests:IEffects {
     static Signal Sig(SignalType t,long at,int dev){return new Signal{Type=t,At=at,Device=dev};}
     static void Extra(string dir){
         Check("x64 INPUT / RAWINPUT / header / mouse hook layout",N.Size==40&&Marshal.SizeOf(typeof(N.Raw))==48&&N.HeadSize==24&&Marshal.SizeOf(typeof(N.MouseLL))==32);
+        bool glyphs=true;
+        foreach(var color in new[]{Color.White,Color.Black})
+        for(int i=-3;i<10;i++)using(var icon=StatusArt.Glyph(i,color))glyphs&=icon.Width==40&&icon.Height==40;
+        Check("light and dark glyphs, 10 frames at 95 ms",glyphs&&StatusArt.Frames.GetLength(0)==10&&StatusArt.FrameMs==95);
+        using(var icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath))
+            Check("embedded Windows application icon",icon!=null&&icon.Width>0);
         Check("record sided modifier",Recorder.Physical(18,1L<<24)==165&&Recorder.Physical(17,0)==162&&Recorder.Physical(16,0x360000)==161);
         Shortcut recorded;var rec=new Recorder();
         Check("recorder waits for all ups and ignores repeats",!rec.Edge(163,true,out recorded)&&!rec.Edge(119,true,out recorded)&&!rec.Edge(119,true,out recorded)&&!rec.Edge(119,false,out recorded)&&rec.Edge(163,false,out recorded)&&recorded.ToString()=="右 Ctrl + F8");
