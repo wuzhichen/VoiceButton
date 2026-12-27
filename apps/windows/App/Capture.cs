@@ -55,6 +55,24 @@ internal sealed class Capture:Form {
         // The controller owns release and recovery; this event must never discard the editor.
         ResumeLayout(true);
     }
+    // Showing a popup from a background hook can otherwise just flash its caption.
+    // Only request focus from the verified foreground source of this held gesture.
+    protected override bool ShowWithoutActivation {get{return true;}}
+    [DllImport("user32.dll")]static extern bool AttachThreadInput(uint from,uint to,bool attach);
+    [DllImport("user32.dll")]static extern bool IsHungAppWindow(IntPtr window);
+    [DllImport("kernel32.dll")]static extern uint GetCurrentThreadId();
+    public void ActivateFrom(int expectedPid){
+        if(N.GetForegroundWindow()!=Original||!N.DefaultDesktop()||IsHungAppWindow(Original))return;
+        int pid;uint target=N.GetWindowThreadProcessId(Original,out pid),current=GetCurrentThreadId();
+        if(target==0||pid!=expectedPid)return;
+        bool linked=current!=target&&AttachThreadInput(current,target,true);
+        try{
+            if(N.GetForegroundWindow()==Original)N.SetForegroundWindow(Handle);
+        }finally{
+            if(linked)AttachThreadInput(current,target,false);
+        }
+        if(N.GetForegroundWindow()==Handle)Edit.Focus();
+    }
     protected override bool ProcessCmdKey(ref Message m,Keys k){if(k==Keys.Escape){Cancel(true);return true;}return base.ProcessCmdKey(ref m,k);}
     internal enum Start { Wait, Press, Recover }
     internal static Start DecideStart(long elapsed,bool held,bool sameContext,bool ready,bool busy){
@@ -65,6 +83,11 @@ internal sealed class Capture:Form {
     public bool Ready {get{return !ClosingNow&&!IsDisposed&&Edit.Focused&&N.GetForegroundWindow()==Handle;}}
     public void Listening(){title.Text="●  听写中   ·   松开后自动复制到剪贴板   ·   Esc 取消";}
     public bool CanRetry {get{return Manual&&!ClosingNow&&Edit.TextLength==0;}}
+    [DllImport("user32.dll")]static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int w,int h,uint flags);
+    public void LeaveForeground(){
+        // Changing Form.TopMost can reactivate this window after the user switched away.
+        SetWindowPos(Handle,new IntPtr(-2),0,0,0,0,0x13); // NOTOPMOST, NOSIZE | NOMOVE | NOACTIVATE
+    }
     public void Recover(string reason){
         if(ClosingNow)return;
         Waiting=false;Manual=true;
@@ -72,10 +95,9 @@ internal sealed class Capture:Form {
         title.Text=reason+"  ·  Esc 取消";
         if(!CanRetry){SetManual("听写已中断，文字已保留  ·  Esc 取消");return;}
         copy.Visible=false;retry.Text="按住重试";retry.Visible=true;retry.BringToFront();
-        if(N.GetForegroundWindow()!=Handle&&N.GetForegroundWindow()!=Original)TopMost=false;
     }
     public void Finish(){retry.Visible=false;title.Width=copy.Right-title.Left;Manual=false;Waiting=true;ReleasedAt=N.Now;title.Text="等待输入法提交文字…    Esc 取消";}
-    void SetManual(string text){retry.Visible=false;Manual=true;Waiting=false;title.Width=copy.Left-title.Left-4;title.Text=text;copy.Visible=true;copy.BringToFront();TopMost=false;}
+    void SetManual(string text){retry.Visible=false;Manual=true;Waiting=false;title.Width=copy.Left-title.Left-4;title.Text=text;copy.Visible=true;copy.BringToFront();}
     public void Check(){if(!Waiting||ClosingNow)return;if(!Ready){Recover("焦点已切换");return;}
         long now=N.Now;bool marked=Edit.Composing||Access.Marked(Edit.Handle);string text=Edit.Text;
         switch(Rules.Finish(!String.IsNullOrWhiteSpace(text),marked,now-ChangedAt,now-ReleasedAt,initial,N.GetClipboardSequenceNumber())){

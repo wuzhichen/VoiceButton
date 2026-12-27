@@ -19,7 +19,7 @@ internal sealed class Sink:NativeWindow,IDisposable {
 }
 internal sealed partial class Controller:ApplicationContext,IEffects {
     readonly Settings cfg;readonly Metrics m=new Metrics();readonly Probe probe;readonly Sink sink;readonly Gesture gesture;readonly Matcher matcher=new Matcher();readonly Output output;
-    readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer(); MouseSource source;Capture panel;Diagnostics diag;bool paused,locked,asleep,exiting,resetting;
+    readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer(); MouseSource source;Capture panel,parked;Diagnostics diag;bool paused,locked,asleep,exiting,resetting;
     string last="等待操作"; long lastCheck,releaseRetry,verifyBy,recentUp;uint lastInput;int pass;Stroke verify;long ticket;IntPtr speakingWindow,speakingFocus;
     Shortcut activeChord;
     uint originalLayout,heldLayout;
@@ -28,21 +28,46 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
     int CurrentKey {get{var c=cfg.Routes.Resolve(InputSource.Current(N.GetForegroundWindow()));return c==null?0:c.Primary;}}
     bool Online{get{return !paused&&!locked&&!asleep&&!exiting&&m.HookOk;}}
     public Controller(bool diagnostic){
-        cfg=Settings.Load(Settings.FileName);paused=diagnostic;output=new Output(m);gesture=new Gesture(this);probe=new Probe();sink=new Sink();sink.Inbox=Drain;sink.Shutdown=Quit;sink.Open=()=>{last="已在运行，沿用本实例";ShowDiag();};
+#if LOCAL_PIPELINE
+        cfg=new Settings();output=new Output(m,SimulateKeys);
+#else
+        cfg=Settings.Load(Settings.FileName);output=new Output(m);
+#endif
+        paused=diagnostic;gesture=new Gesture(this);probe=new Probe();sink=new Sink();sink.Inbox=Drain;sink.Shutdown=Quit;sink.Open=()=>{last="已在运行，沿用本实例";ShowDiag();};
         sink.Power=on=>{asleep=!on;Reset(on?"已唤醒，等待下一次按下":"已挂起",false);};sink.Session=on=>{locked=!on;Reset(on?"会话已恢复":"会话已锁定",false);};
         InitTray();Connect();timer.Interval=120;timer.Tick+=(o,e)=>Pump();timer.Start();if(diagnostic)ShowDiag();
     }
     void Connect(){if(source!=null){Reset("重新连接",false);source.Dispose();}m.HookOk=m.RawOk=false;source=new MouseSource(sink.Handle,probe,m);Apply();}
     void Apply(){gesture.Hold=cfg.Hold;gesture.AllowDouble=cfg.Double;gesture.Guard=cfg.Guard&&cfg.Button==3;gesture.DoubleMs=Math.Min(500,Math.Max(250,(int)N.GetDoubleClickTime()));
-        if(source!=null){source.Button=cfg.Button;source.Key=CurrentKey;source.Enabled=Online&&panel==null&&!output.Dirty;}RefreshTray();}
+        if(source!=null){source.Button=cfg.Button;source.Key=CurrentKey;source.Enabled=Online&&panel==null&&!output.Dirty;
+#if LOCAL_PIPELINE
+        source.Enabled=false;
+#endif
+}RefreshTray();}
     void Reset(string why,bool restore){if(resetting)return;resetting=true;
         try{testing=retrying=false;if(source!=null){source.Enabled=false;source.Reset();}matcher.Clear();verify=null;var closing=panel;panel=null;gesture.Reset();speakingWindow=speakingFocus=IntPtr.Zero;last=why;
             if(!output.Release()){last="按键释放受阻，请手按再松开目标键";releaseRetry=N.Now+150;}
+            if(parked!=null&&(exiting||locked||asleep)){parked.Dismiss(false);parked=null;}
             if(closing!=null)closing.Dismiss(restore&&!output.Dirty);
             probe.ClearIme();probe.Changed();Apply();
         }finally{resetting=false;}}
-    void Dismiss(bool restore){var old=panel;panel=null;if(old!=null)old.Dismiss(restore);}
-    void FinishPanel(string reason){Dismiss(true);last=reason;Apply();probe.Changed();}
+    // A failed dictation must not keep the global mouse hook disabled.
+    void ParkManual(){
+        if(panel==null||!panel.Manual||gesture.Active||retrying||output.Dirty)return;
+        parked=panel;panel=null;parked.LeaveForeground();Apply();probe.Changed();
+    }
+    void CloseCapture(Capture c,bool restore,string reason){
+        if(parked==c){parked=null;c.Dismiss(restore);last=reason;}
+        else if(panel==c)Reset(reason,restore);
+    }
+    bool ResumeCapture(Capture c,Shortcut chord){
+        if(parked==c&&panel==null&&Online&&!testing&&!gesture.Pending&&!matcher.Pending&&verify==null&&!output.Dirty){
+            parked=null;panel=c;activeChord=chord;source.Enabled=false;
+        }
+        if(panel!=c)return false;
+        if(RetryPanel())return true;
+        ParkManual();return false;
+    }
     void Drain(){if(source==null||exiting)return;Signal s;
         while(source.Queue.TryDequeue(out s)){
             if(s.Type==SignalType.Ready){Apply();continue;}
@@ -134,6 +159,7 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
                 if(panel!=null&&panel.Waiting&&now-lastCheck>=85){lastCheck=now;panel.Check();}
             }
         }
+        ParkManual();
         int ms=matcher.Pending||gesture.Pending||verify!=null?10:panel!=null||output.Dirty?80:175;if(timer.Interval!=ms)timer.Interval=ms;
     }
     public bool Begin(Stroke s){
@@ -143,10 +169,17 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
         if(originalLayout!=s.T.Layout)return false;
         activeChord=cfg.Routes.Resolve(originalLayout);
         if(activeChord==null){last="当前输入源未配置按住说话键";return false;}
-        if(cfg.Shell&&s.T.Shell){var c=new Capture(s.T.Window);panel=c;c.Retry=RetryPanel;c.StopRetry=StopPanelRetry;c.Cancel=restore=>Reset("临时听写已取消",restore);c.Result=FinishPanel;
+        if(cfg.Shell&&s.T.Shell){
+            if(parked!=null){
+                if(!parked.CanRetry){parked.Activate();last="请先复制或关闭上次听写";return false;}
+                parked.Dismiss(false);parked=null;
+            }
+            var c=new Capture(s.T.Window);var chord=activeChord;panel=c;
+            c.Retry=()=>ResumeCapture(c,chord);c.StopRetry=StopPanelRetry;
+            c.Cancel=restore=>CloseCapture(c,restore,"临时听写已取消");
+            c.Result=reason=>CloseCapture(c,true,reason);
             source.Enabled=false;c.Show();
-            if(N.GetForegroundWindow()==c.Original)N.SetForegroundWindow(c.Handle);
-            if(N.GetForegroundWindow()==c.Handle)c.Edit.Focus();
+            if(source.Captured!=0&&panel==c)c.ActivateFrom(s.T.Pid);
             last="准备临时听写";return true;}
         speakingWindow=s.T.Window;speakingFocus=s.T.Focus;
         #if LOCAL_PIPELINE
