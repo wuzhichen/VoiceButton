@@ -21,8 +21,8 @@ internal class LocalEdit:TextBox {
 internal static class Look {
     public static readonly Color Ink=Color.FromArgb(28,46,56), Soft=Color.FromArgb(76,96,110), Accent=Color.FromArgb(4,120,105), Bg=Color.FromArgb(245,248,250);
     public static Label Label(Control p,string text,int x,int y,int w,int h,float size,Color color,bool bold){var l=new Label{Text=text,Bounds=new Rectangle(x,y,w,h),Font=new Font("Microsoft YaHei UI",size,bold?FontStyle.Bold:FontStyle.Regular),ForeColor=color,TextAlign=ContentAlignment.MiddleLeft,UseMnemonic=false};p.Controls.Add(l);return l;}
-    public static Button Button(Control p,string s,int x,int y,int width,Action action){var b=new Button{Text=s,Bounds=new Rectangle(x,y,width,34),FlatStyle=FlatStyle.Flat,BackColor=Color.White,ForeColor=Ink,Font=new Font("Microsoft YaHei UI",9.3f)};b.FlatAppearance.BorderColor=Color.FromArgb(195,211,218);b.Click+=(o,e)=>action();p.Controls.Add(b);return b;}
-    public static void Form(Form f,int w,int h,string title){f.SuspendLayout();f.AutoScaleDimensions=new SizeF(96,96);f.AutoScaleMode=AutoScaleMode.Dpi;f.Text=title;f.BackColor=Bg;f.ClientSize=new Size(w,h);f.MaximizeBox=false;f.FormBorderStyle=FormBorderStyle.FixedSingle;f.StartPosition=FormStartPosition.CenterScreen;f.Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);}
+    public static Button Button(Control p,string s,int x,int y,int width,Action action){var b=new SoftButton{Text=s,Bounds=new Rectangle(x,y,width,34),FlatStyle=FlatStyle.Flat,BackColor=Color.White,ForeColor=Ink,Font=new Font("Microsoft YaHei UI",9.3f)};b.FlatAppearance.BorderColor=Color.FromArgb(195,211,218);b.Click+=(o,e)=>action();p.Controls.Add(b);return b;}
+    public static void Form(Form f,int w,int h,string title){f.SuspendLayout();f.HandleCreated+=(o,e)=>Surface.Corners(f);f.AutoScaleDimensions=new SizeF(96,96);f.AutoScaleMode=AutoScaleMode.Dpi;f.Text=title;f.BackColor=Bg;f.ClientSize=new Size(w,h);f.MaximizeBox=false;f.FormBorderStyle=FormBorderStyle.FixedSingle;f.StartPosition=FormStartPosition.CenterScreen;f.Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);}
 }
 internal sealed class Diagnostics:Form {
     public readonly LocalEdit Editor=new LocalEdit();
@@ -36,7 +36,7 @@ internal sealed class Diagnostics:Form {
         counts=Look.Label(this,"",24,104,580,94,9.6f,Look.Ink,false);
         Look.Label(this,"本地练习框",24,203,130,28,11,Look.Ink,true);
         Look.Label(this,"这里没有发送按钮。双击换行仅在手势模式下生效。",153,203,450,28,9.2f,Look.Soft,false);
-        Editor.Bounds=new Rectangle(24,239,576,111);Editor.TabIndex=0;Editor.AccessibleName="本地练习框";Controls.Add(Editor);
+        Editor.Bounds=new Rectangle(24,239,576,111);Editor.TabIndex=0;Editor.AccessibleName="本地练习框";Surface.Editor(this,Editor);
         result=Look.Label(this,"",24,352,580,30,9.2f,Look.Soft,false);
         Look.Label(this,"在框内按住实物快捷键说一句，松手。确认手势已启用，长按鼠标说第二句。\n最后短按一次、快速双击一次，并滚动滚轮。测试结束后可清空练习框。",24,384,580,62,9.6f,Look.Ink,false);
         mode=Look.Button(this,"",24,466,172,flip==null?(Action)(()=>{}):()=>{flip();Editor.Focus();RefreshState();});mode.Enabled=flip!=null;mode.BackColor=Look.Accent;mode.ForeColor=Color.White;mode.FlatAppearance.BorderSize=0;

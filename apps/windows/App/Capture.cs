@@ -30,17 +30,19 @@ internal sealed class Capture:Form {
     public Action<bool> Cancel;public Action<string> Result;
     public Capture(IntPtr parent){Original=parent;initial=N.GetClipboardSequenceNumber();Look.Form(this,450,118,"VoiceButton  |  临时听写");
         ShowInTaskbar=false;TopMost=true;MinimizeBox=false;FormBorderStyle=FormBorderStyle.FixedToolWindow;KeyPreview=true;StartPosition=FormStartPosition.Manual;
-        title=Look.Label(this,"松开后自动复制到剪贴板   ·   Esc 取消",14,3,422,31,9.5f,Look.Accent,true);
-        Edit.SetBounds(14,38,422,68);Edit.AccessibleName="临时听写";Controls.Add(Edit);Edit.TextChanged+=(o,e)=>ChangedAt=N.Now;
+        title=Look.Label(this,"正在准备临时听写…   ·   Esc 取消",14,3,422,31,9.5f,Look.Accent,true);
+        Edit.SetBounds(14,38,422,68);Edit.AccessibleName="临时听写";Surface.Editor(this,Edit);Edit.TextChanged+=(o,e)=>ChangedAt=N.Now;
         copy=Look.Button(this,"手动复制",342,2,94,()=>{if(!Manual||Edit.Composing||String.IsNullOrWhiteSpace(Edit.Text))return;
             if(Clip.TryWrite(Handle,N.GetClipboardSequenceNumber(),Edit.Text))Result("已手动复制");else SetManual("剪贴板不可用，请选中文字后手动复制");});copy.Visible=false;
-        Shown+=(o,e)=>{var area=Screen.FromPoint(Cursor.Position).WorkingArea;Location=new Point(area.Left+(area.Width-Width)/2,area.Bottom-Height-85);Edit.Focus();ShownAt=ChangedAt=N.Now;};
+        Load+=(o,e)=>{var area=Screen.FromPoint(Cursor.Position).WorkingArea;Location=new Point(area.Left+(area.Width-Width)/2,area.Bottom-Height-85);ShownAt=ChangedAt=N.Now;};
+        Shown+=(o,e)=>{if(!ClosingNow)Edit.Focus();};
         FormClosing+=(o,e)=>{if(ClosingNow)return;e.Cancel=true;BeginInvoke(new Action(()=>{if(!ClosingNow)Cancel(true);}));};
         Deactivate+=(o,e)=>{if(!ClosingNow&&!Manual)BeginInvoke(new Action(()=>{if(!ClosingNow&&!Manual&&N.GetForegroundWindow()!=Handle)Cancel(false);}));};
         ResumeLayout(true);
     }
     protected override bool ProcessCmdKey(ref Message m,Keys k){if(k==Keys.Escape){Cancel(true);return true;}return base.ProcessCmdKey(ref m,k);}
     public bool Ready {get{return !ClosingNow&&!IsDisposed&&Edit.Focused&&N.GetForegroundWindow()==Handle;}}
+    public void Listening(){title.Text="●  听写中   ·   松开后自动复制到剪贴板   ·   Esc 取消";}
     public void Finish(){Waiting=true;ReleasedAt=N.Now;title.Text="等待输入法提交文字…    Esc 取消";}
     void SetManual(string text){Manual=true;Waiting=false;title.Width=copy.Left-title.Left-4;title.Text=text;copy.Visible=true;copy.BringToFront();TopMost=false;}
     public void Check(){if(!Waiting||ClosingNow)return;if(!Ready){Cancel(false);return;}

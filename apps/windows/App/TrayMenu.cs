@@ -17,12 +17,26 @@ internal sealed class TrayMenu : ToolStripProfessionalRenderer {
     }
     Color Tone(int light,int night){return Color.FromArgb((dark?night:light)|unchecked((int)0xff000000));}
     public void Apply(ToolStripDropDownMenu menu){
+        menu.Opened-=RoundPopup;menu.Opened+=RoundPopup;
         menu.ShowImageMargin=false;menu.ShowCheckMargin=SystemInformation.HighContrast;
         menu.Renderer=SystemInformation.HighContrast?(ToolStripRenderer)new ToolStripSystemRenderer():this;
         menu.BackColor=SystemInformation.HighContrast?SystemColors.Menu:Paper;
         var scale=Math.Max(menu.DeviceDpi/96f,menu.Font.GetHeight()/menu.Font.GetHeight(96f));
         menu.MinimumSize=SystemInformation.HighContrast?Size.Empty:new Size((int)((menu is ContextMenuStrip?292:178)*scale)+2,0);
         menu.Padding=new Padding(1,5,1,5);
+    }
+    static void RoundPopup(object sender,EventArgs e){
+        var menu=(ToolStripDropDownMenu)sender;
+        if(SystemInformation.HighContrast){menu.Region=null;return;}
+        Surface.Corners(menu);
+        int d=(int)(18*menu.Font.GetHeight()/menu.Font.GetHeight(96f));
+        int w=menu.Width,h=menu.Height;
+        if(w<d||h<d)return;
+        using(var path=new GraphicsPath()){
+            path.AddArc(0,0,d,d,180,90);path.AddArc(w-d,0,d,d,270,90);
+            path.AddArc(w-d,h-d,d,d,0,90);path.AddArc(0,h-d,d,d,90,90);
+            path.CloseFigure();menu.Region=new Region(path);
+        }
     }
     protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e){e.Graphics.Clear(Paper);}
     protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e){

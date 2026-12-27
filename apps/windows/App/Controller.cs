@@ -49,7 +49,7 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
             if(s.Type==SignalType.Removed){if(testing||gesture.Active||matcher.Pending||gesture.Device==s.Device||verify!=null)Reset("设备断开，已重置",false);else matcher.Clear();continue;}
             if(!Online)continue;
             if(s.Type==SignalType.Focus){
-                if(panel!=null){if(!panel.Manual&&N.Now-panel.ShownAt>100&&!panel.Ready)Reset("已切换窗口",false);continue;}
+                if(panel!=null){if(!panel.Manual&&output.Owned!=0&&!panel.Ready)Reset("已切换窗口",false);continue;}
                 if(gesture.Speaking){if(!StillSpeakingHere())Reset("焦点已切换",false);}
                 else if(gesture.Pending||matcher.Pending||verify!=null)Reset("焦点切换，已撤销手势",false);continue;}
             if(s.Type==SignalType.Cancel){Reset("重叠按钮已取消",false);continue;}
@@ -91,8 +91,13 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
             if(gesture.Speaking&&panel==null&&(!StillSpeakingHere()||!N.DefaultDesktop()))Reset("离开原输入位置",false);
             if(panel!=null){
                 if(gesture.Speaking&&output.Owned==0&&now-panel.ShownAt>=70){
+                    // Explorer can take several UI turns to transfer foreground ownership.
+                    if(!panel.Ready&&now-panel.ShownAt<600&&source.Captured!=0&&
+                       (N.GetForegroundWindow()==panel.Original||N.GetForegroundWindow()==panel.Handle)){
+                        timer.Interval=20;return;
+                    }
                     heldLayout=InputSource.Current(panel.Handle);
-                    if(panel.Ready&&source.Captured!=0&&output.Begin(activeChord,cfg.Scan)){last="临时听写中";RefreshTray();}
+                    if(panel.Ready&&!panel.Edit.Composing&&!Access.Marked(panel.Edit.Handle)&&source.Captured!=0&&output.Begin(activeChord,cfg.Scan)){last="临时听写中";panel.Listening();RefreshTray();}
                     else Reset("听写框未获得焦点或按键被拒绝",true);
                 }
                 if(panel!=null&&panel.Waiting&&now-lastCheck>=85){lastCheck=now;panel.Check();}
@@ -108,7 +113,10 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
         activeChord=cfg.Routes.Resolve(originalLayout);
         if(activeChord==null){last="当前输入源未配置按住说话键";return false;}
         if(cfg.Shell&&s.T.Shell){var c=new Capture(s.T.Window);panel=c;c.Cancel=restore=>Reset("临时听写已取消",restore);c.Result=FinishPanel;
-            source.Enabled=false;c.Show();c.Activate();c.Edit.Focus();last="准备临时听写";return true;}
+            source.Enabled=false;c.Show();
+            if(N.GetForegroundWindow()==c.Original)N.SetForegroundWindow(c.Handle);
+            if(N.GetForegroundWindow()==c.Handle)c.Edit.Focus();
+            last="准备临时听写";return true;}
         speakingWindow=s.T.Window;speakingFocus=s.T.Focus;
         #if LOCAL_PIPELINE
         voice++;return true;

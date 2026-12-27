@@ -45,7 +45,7 @@ internal sealed class VoiceSettings:Form,IMessageFilter {
     Shortcut Choice {get{return key.SelectedItem as Shortcut;}}
     uint Selected {get{return draft.Mode!=Mapping.Follow?opened:target.SelectedIndex>=0&&target.SelectedIndex<inputs.Count?inputs[target.SelectedIndex].Id:0;}}
     ComboBox Box(int y,int width){
-        var box=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Font=new Font("Microsoft YaHei UI",10),Bounds=new Rectangle(130,y,width,30)};
+        var box=new SoftCombo{ItemHeight=26,DropDownStyle=ComboBoxStyle.DropDownList,Font=new Font("Microsoft YaHei UI",10),Bounds=new Rectangle(130,y,width,30)};
         Controls.Add(box);return box;
     }
     public VoiceSettings(Routing routes,uint initial,Action permissions,Func<Shortcut,LocalEdit,bool> start,Func<bool> stop,Func<Routing,bool> apply){
@@ -65,7 +65,7 @@ internal sealed class VoiceSettings:Form,IMessageFilter {
         adopt=Look.Button(this,"采用建议",420,221,120,()=>{StopRecord();Display(proposal);Warn();});
         Look.Label(this,"本地试说",25,296,160,28,11.25f,Look.Ink,true);
         trial=Look.Button(this,"按住测试",413,293,127,()=>{});
-        sample.SetBounds(25,335,514,96);sample.AccessibleName="本地试说";Controls.Add(sample);
+        sample.SetBounds(25,335,514,96);sample.AccessibleName="本地试说";Surface.Editor(this,sample);
         feedback=Look.Label(this,"",27,443,511,48,9,Look.Soft,false);
         Look.Button(this,"恢复原版右 Alt",24,513,164,()=>{StopRecord();mode.SelectedIndex=0;Display(Shortcut.Create(165));feedback.Text="将恢复所有输入源使用右 Alt，点保存才生效。";});
         Look.Button(this,"取消",340,513,86,Close);
@@ -107,7 +107,7 @@ internal sealed class VoiceSettings:Form,IMessageFilter {
         if(inferred)foreach(int detected in installed)provider=detected;
         proposal=provider==0?Shortcut.Create(165):provider==1?Shortcut.Create(164):null;
         string[] info={"所有输入源共用同一个按住键。","每个键盘布局单独保存，未配置的布局不触发语音。","仅模拟该工具的全局键，不切换或启动输入法。"};
-        note.Text=info[(int)draft.Mode]+"\n"+(proposal==null?"请按工具设置录制或选择按住说话键。单击切换和双击启动不适用。":Routing.Tools[provider]+" · "+proposal+" 为预设，未读取工具快捷键。请先核对按住说话设置。");
+        note.Text=info[(int)draft.Mode]+"\n"+(proposal==null?"请按工具设置录制或选择按住说话键。单击切换和双击启动不适用。":Routing.Tools[provider]+" · "+proposal+" 为预设，请先核对工具的按住说话设置。");
         adopt.Enabled=proposal!=null;Display(draft.Resolve(Selected));
         feedback.Text="按住测试，等语音条出现再说话，松开后查看上方结果。测试文字关闭即清空，不会自动发送。";
     }

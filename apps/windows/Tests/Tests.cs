@@ -57,6 +57,18 @@ internal class Tests:IEffects {
                 Check("tray menu bounds and check state "+(dark?"dark":"light"),row.Checked&&row.Width<=popup.Width&&row.Height>=row.Font.Height&&title.Width<=popup.Width);
             }
         }
+        Check("Explorer blank pane inside file view",Probe.FileSurface("CabinetWClass","DirectUIHWND",System.Windows.Automation.ControlType.Pane,true));
+        Check("Explorer other pane excluded",!Probe.FileSurface("CabinetWClass","DirectUIHWND",System.Windows.Automation.ControlType.Pane,false));
+        Check("Explorer address and rename excluded",!Probe.FileSurface("CabinetWClass","Edit",System.Windows.Automation.ControlType.Edit,true)&&!Probe.FileSurface("CabinetWClass","DirectUIHWND",System.Windows.Automation.ControlType.Edit,true));
+        Check("non Explorer window excluded",!Probe.FileSurface("Other","DirectUIHWND",System.Windows.Automation.ControlType.List,true));
+        var shell=new Tests();shell.Start(new Map());
+        try{
+            shell.f.Shell=true;shell.f.Edit=false;shell.f.Selection=true;shell.f.Id="shell-view";
+            shell.g.Down(0,shell.p,1,shell.f.Copy(),10);shell.Advance(220);
+            bool heldInView=shell.held;
+            shell.g.Up(220,shell.p,1,shell.f.Copy());shell.Advance(1000);
+            Check("Explorer hold releases once without click or Enter",heldInView&&shell.released==1&&shell.pairs==0&&shell.sink.Downs==0);
+        }finally{shell.sink.Dispose();}
         bool glyphs=true;
         foreach(var color in new[]{Color.White,Color.Black})
         for(int i=-3;i<10;i++)using(var icon=StatusArt.Glyph(i,color))glyphs&=icon.Width==40&&icon.Height==40;
