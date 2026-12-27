@@ -7,11 +7,12 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("VoiceButton")]
 [assembly: AssemblyDescription("鼠标按住说话 · Windows 托盘版")]
 [assembly: AssemblyProduct("VoiceButton")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion(VoiceButton.Program.Version + ".0")]
+[assembly: AssemblyFileVersion(VoiceButton.Program.Version + ".0")]
+[assembly: AssemblyInformationalVersion(VoiceButton.Program.Version)]
 namespace VoiceButton {
 internal static class Program {
-    public const string Version="1.0.0";
+    public const string Version="1.1.0";
     [STAThread] static int Main(string[] args){
         bool first;using(var single=new Mutex(true,@"Local\VoiceButton.Win.Session.v1",out first)){
             using(var show=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\VoiceButton.Win.Show.v1")){
