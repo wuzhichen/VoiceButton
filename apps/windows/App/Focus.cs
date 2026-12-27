@@ -66,7 +66,7 @@ internal sealed class Probe:IDisposable {
     static bool NativeEdit(string c){return c=="Edit"||c.StartsWith("RichEdit",StringComparison.OrdinalIgnoreCase)||c.StartsWith("WindowsForms10.EDIT.",StringComparison.OrdinalIgnoreCase);}
     static bool FileRole(ControlType role){return role==ControlType.List||role==ControlType.ListItem||role==ControlType.DataGrid||role==ControlType.DataItem||role==ControlType.Tree||role==ControlType.TreeItem||role==ControlType.Table;}
     void Inspect(View v){
-        var t=v.T;t.Revision=Revision;t.Window=N.GetForegroundWindow();if(t.Window==IntPtr.Zero||!N.DefaultDesktop())return;
+        var t=v.T;t.Revision=Revision;t.Window=N.GetForegroundWindow();t.Layout=InputSource.Current(t.Window);if(t.Window==IntPtr.Zero||!N.DefaultDesktop())return;
         t.Focus=N.Focus(t.Window,out t.Pid);if(t.Focus==IntPtr.Zero||!N.IsWindowEnabled(t.Focus))return;
         bool local=t.Pid==N.Self;if(local&&t.Focus!=Practice){v.Why="本程序非练习区";return;}
         if(!local&&!Access.Ordinary(t.Pid)){v.Why="权限不足，原样放行";return;}
@@ -82,6 +82,7 @@ internal sealed class Probe:IDisposable {
         var role=a.ControlType; bool textRole=role==ControlType.Edit||role==ControlType.Document;
         var rid=e.GetRuntimeId();if(rid==null||rid.Length==0)return;t.Id=String.Join(".",rid);
         var r=a.BoundingRectangle;if(!r.IsEmpty&&!Double.IsInfinity(r.Width)&&!Double.IsNaN(r.Left))v.Rect=Rectangle.FromLTRB((int)Math.Floor(r.Left),(int)Math.Floor(r.Top),(int)Math.Ceiling(r.Right),(int)Math.Ceiling(r.Bottom));
+        // Without a selection provider a collapsed caret cannot be established.
         bool? ro=null,tr=null;
         if(textRole){object pattern;
             if(e.TryGetCurrentPattern(ValuePattern.Pattern,out pattern))ro=((ValuePattern)pattern).Current.IsReadOnly;
@@ -100,9 +101,9 @@ internal sealed class Probe:IDisposable {
         t.Voice=t.Edit||t.Shell||!explorer&&!local;
         t.Compose=Composing(t.Focus);
         if(t.Revision!=Revision||!Matches(t)||!Rules.Fresh(N.Now,v.Start))return;
-        t.Valid=true;v.Why=t.Compose?"IME 组字中":t.Edit?(t.Selection?"选区中，禁用回车":"可编辑焦点"):t.Shell?"文件区域":"非编辑区域";
+        t.Valid=true;v.Why=t.Compose?"IME 组字中":t.Edit?(t.Selection?"选区存在或未知，禁用回车":"可编辑焦点"):t.Shell?"文件区域":"非编辑区域";
     }
-    public bool Matches(Target t){int pid;return t!=null && t.Window!=IntPtr.Zero&&t.Window==N.GetForegroundWindow() && t.Revision==Revision && N.Focus(t.Window,out pid)==t.Focus&&pid==t.Pid;}
+    public bool Matches(Target t){int pid;return t!=null && t.Window!=IntPtr.Zero&&t.Window==N.GetForegroundWindow() && t.Layout==InputSource.Current(t.Window) && t.Revision==Revision && N.Focus(t.Window,out pid)==t.Focus&&pid==t.Pid;}
     public Target Current(Point pt,int key){var v=last;var f=v.T.Copy();if(!f.Valid||!Rules.Fresh(N.Now,v.Start)||!Matches(f))f.Valid=false;
         f.Hit=N.WindowFromPoint(pt);f.OverEditor=v.Rect.Contains(pt)&&N.GetAncestor(f.Hit,2)==f.Window;
         f.Busy=N.Busy(key);f.Compose=f.Compose||Composing(f.Focus);return f;}

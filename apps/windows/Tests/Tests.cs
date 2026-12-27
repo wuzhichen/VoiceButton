@@ -25,7 +25,7 @@ internal class Tests:IEffects {
     void Advance(long to){Require(to>=time,"non-monotonic");while(time<to){time=Math.Min(to,time+5);g.Tick(time,p,f);}}
     void Start(Map cfg){sink=new LocalEdit();var _=sink.Handle;
         bool password=Flag(cfg,"password",false);g=new Gesture(this){AllowDouble=Flag(cfg,"doubleEnabled",true)};
-        f=new Target{Id="editor-A",Window=(IntPtr)1,Focus=(IntPtr)2,Hit=(IntPtr)2,Pid=9,Valid=!password,Voice=!password,OverEditor=true,Edit=Flag(cfg,"editable",true),Busy=Flag(cfg,"physicalAlt",false)};}
+        f=new Target{Id="editor-A",Window=(IntPtr)1,Focus=(IntPtr)2,Hit=(IntPtr)2,Pid=9,Layout=123,Selection=false,Valid=!password,Voice=!password,OverEditor=true,Edit=Flag(cfg,"editable",true),Busy=Flag(cfg,"physicalAlt",false)};}
     void Run(Map data,Map defs){var init=data.ContainsKey("initial")?(Map)data["initial"]:new Map();Start(init);
         g.Hold=Num(defs["holdMs"]);g.DoubleMs=Num(defs["doubleMs"]);
         foreach(object[] ev in (object[])data["events"]){Advance(Num(ev[0]));string type=(string)ev[1];object arg=ev.Length>2?ev[2]:null;int dev=arg!=null&&arg.ToString()=="B"?2:1;
@@ -52,6 +52,9 @@ internal class Tests:IEffects {
         Check("light and dark glyphs, 10 frames at 95 ms",glyphs&&StatusArt.Frames.GetLength(0)==10&&StatusArt.FrameMs==95);
         using(var icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath))
             Check("embedded Windows application icon",icon!=null&&icon.Width>0);
+        var unknown=new Target{Id="local",Valid=true,Layout=123,Edit=true,OverEditor=true};
+        Check("missing selection provider disables Enter",!unknown.Editor);
+        Check("tool discovery labels",InputSource.Provider("WeType")==0&&InputSource.Provider("Wispr Flow")==5&&InputSource.Provider("unknown")==-1);
         Check("record sided modifier",Recorder.Physical(18,1L<<24)==165&&Recorder.Physical(17,0)==162&&Recorder.Physical(16,0x360000)==161);
         Shortcut recorded;var rec=new Recorder();
         Check("recorder waits for all ups and ignores repeats",!rec.Edge(163,true,out recorded)&&!rec.Edge(119,true,out recorded)&&!rec.Edge(119,true,out recorded)&&!rec.Edge(119,false,out recorded)&&rec.Edge(163,false,out recorded)&&recorded.ToString()=="右 Ctrl + F8");
@@ -59,7 +62,13 @@ internal class Tests:IEffects {
         using(var form=new VoiceSettings(new Routing{Legacy=165},0,()=>{},(c,e)=>false,()=>true,r=>false))
         using(var access=new Permissions(()=>false,()=>true,()=>false,()=>{},()=>{}))
         using(var panel=new Capture(IntPtr.Zero)){
-            Check("offline forms and sample editors",form.Controls.Count>=18&&access.Controls.Count>=10&&panel.Edit.Multiline);
+            var boxes=new List<ComboBox>();
+            foreach(Control ctrl in form.Controls)if(ctrl is ComboBox)boxes.Add((ComboBox)ctrl);
+            Check("offline default key and editor",boxes.Count==3&&boxes[0].SelectedIndex==0&&boxes[2].SelectedItem.ToString()=="右 Alt"&&access.Controls.Count>=10&&panel.Edit.Multiline);
+            boxes[0].SelectedIndex=2;boxes[1].SelectedIndex=1;
+            Check("no silent fallback for new tool",boxes[2].SelectedIndex==0);
+            boxes[0].SelectedIndex=0;
+            Check("direct key preserved after tool switch",boxes[2].SelectedItem.ToString()=="右 Alt");
         }
         var d=N.Key(165,true,true);var u=N.Key(165,false,true);
         Check("E0 38 one down + up",d.u.k.scan==0x38&&d.u.k.vk==0&&d.u.k.flags==9&&u.u.k.flags==11&&u.u.k.extra==N.Tag);
@@ -79,11 +88,12 @@ internal class Tests:IEffects {
         match.Add(Sig(SignalType.Down,20,0));Check("raw missing -> no identity",match.Next(25,false)==null&&match.Next(51,false).Device==0);
         match.Add(Sig(SignalType.Up,55,0));Check("release does not wait",match.Next(55,true).Device==0);
         match.Add(Sig(SignalType.RawDown,75,7));match.Add(Sig(SignalType.RawDown,76,8));match.Add(Sig(SignalType.Down,77,0));Check("ambiguous devices",match.Next(77,false).Device==0);
-        foreach(string mode in new[]{"selection","ime","shift","expired","off target","unknown device","window switched","cancel after second up","drag out and back","repeat down"}){
+        foreach(string mode in new[]{"layout changed","unknown layout","selection","ime","shift","expired","off target","unknown device","window switched","cancel after second up","drag out and back","repeat down"}){
             var t=new Tests();t.Start(new Map());try{int device=mode=="unknown device"?0:1;
                 t.g.Down(0,t.p,device,t.f.Copy(),10);t.Advance(50);t.g.Up(50,t.p,device,t.f.Copy());t.Advance(140);t.g.Down(140,t.p,device,t.f.Copy(),10);
                 if(mode=="drag out and back"){t.g.Move(new Point(15,0));t.g.Move(t.p);}if(mode=="repeat down")t.g.Down(150,t.p,device,t.f.Copy(),10);
                 t.Advance(200);t.g.Up(200,t.p,device,t.f.Copy());if(mode=="selection")t.f.Selection=true;if(mode=="ime")t.f.Compose=true;
+                if(mode=="layout changed")t.f.Layout=456;if(mode=="unknown layout")t.f.Layout=0;
                 if(mode=="shift")t.f.Busy=true;if(mode=="expired")t.f.Valid=false;if(mode=="off target")t.f.OverEditor=false;
                 if(mode=="window switched")t.f.Window=(IntPtr)3;if(mode=="cancel after second up")t.g.Reset();
                 t.Advance(1500);Check(mode,t.pairs==(mode=="repeat down"?1:0)&&!t.g.Pending);

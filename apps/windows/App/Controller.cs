@@ -65,6 +65,7 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
         if(now>=nextTheme){LoadArt();RefreshTray();}
         if(output.Dirty&&!testing&&!gesture.Speaking&&now>=releaseRetry){releaseRetry=now+200;if(output.Release()){last="按键已释放";Apply();}}
         if(!gesture.Speaking&&!testing)source.Key=CurrentKey;
+        if(gesture.Speaking&&(!Online||!N.DefaultDesktop()||panel!=null&&output.Owned!=0&&!panel.Ready))Reset("监听或听写焦点已中断",false);
         if(testing&&(!Online||!N.DefaultDesktop()||N.GetForegroundWindow()!=originalWindow))Reset("本地试说已中断",false);
         if((gesture.Speaking||testing)&&
            (InputSource.Current(originalWindow)!=originalLayout||
@@ -103,6 +104,7 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
         if(!Online||panel!=null||source.Captured==0||!probe.Matches(s.T)||N.Busy(CurrentKey)||probe.Composing(s.T.Focus)||!N.DefaultDesktop())return false;
         originalWindow=s.T.Window;
         heldLayout=originalLayout=InputSource.Current(originalWindow);
+        if(originalLayout!=s.T.Layout)return false;
         activeChord=cfg.Routes.Resolve(originalLayout);
         if(activeChord==null){last="当前输入源未配置按住说话键";return false;}
         if(cfg.Shell&&s.T.Shell){var c=new Capture(s.T.Window);panel=c;c.Cancel=restore=>Reset("临时听写已取消",restore);c.Result=FinishPanel;
@@ -111,7 +113,7 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
         #if LOCAL_PIPELINE
         voice++;return true;
 #else
-        if(!output.Begin(activeChord,cfg.Scan)){last="无法按下目标键，错误 "+output.Error;return false;}
+        if(!output.Begin(activeChord,cfg.Scan)){if(output.Dirty)source.Enabled=false;last="无法按下目标键，错误 "+output.Error;return false;}
         last=activeChord.ToString()+" 已按下";return true;
 #endif
     }
@@ -142,7 +144,7 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
         ticket=id;verify=s;verifyBy=at+175;pass=probe.Request();}
     void TryReturn(Point pt,long now){var s=verify;if(now>verifyBy||now-recentUp>300||source.Captured!=0||ticket!=gesture.Ticket||lastInput==0||Access.LastInput()!=lastInput){verify=null;return;}
         if(probe.Latest.Pass<pass)return;verify=null;var t=probe.Current(pt,CurrentKey);
-        if(!cfg.Double||!t.Editor||!s.T.Same(t)||!s.Near(pt)||!probe.Matches(t)||N.Busy(CurrentKey)||probe.Composing(t.Focus)||N.Held(cfg.Button==3?4:cfg.Button+1))return;
+        if(!cfg.Double||!MouseReady||!EventsReady||!t.Editor||!s.T.Same(t)||!s.Near(pt)||!probe.Matches(t)||N.Busy(CurrentKey)||probe.Composing(t.Focus)||N.Held(cfg.Button==3?4:cfg.Button+1))return;
 
 #if LOCAL_PIPELINE
         last=LocalEnter()?

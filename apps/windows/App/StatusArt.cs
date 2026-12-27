@@ -65,12 +65,13 @@ internal sealed partial class Controller {
     void RefreshTray(){
         if(tray==null||exiting)return;
         bool speaking=output.Owned!=0&&(gesture.Speaking||testing||panel!=null);
-        bool attention=output.Dirty&&!speaking||Available!=2||locked||asleep;
+        bool missing=CurrentKey==0;
+        bool attention=output.Dirty&&!speaking||Available!=2||locked||asleep||missing;
         if(!speaking||!animate)frame=0;
         pulse.Enabled=speaking&&animate;
         int state=speaking?frame:paused?-2:attention?-3:-1;
         tray.Icon=icons[state+3];
-        string text=speaking?"听写中 · "+N.KeyName(output.Owned):paused?"已暂停":attention?"监听或按键异常，请检查":N.ButtonName(cfg.Button)+" · "+cfg.Hold+" ms · "+N.KeyName(CurrentKey);
+        string text=speaking?"听写中 · "+N.KeyName(output.Owned):paused?"已暂停":missing?"当前输入源未配置":attention?"监听或按键异常，请检查":N.ButtonName(cfg.Button)+" · "+cfg.Hold+" ms · "+N.KeyName(CurrentKey);
         string title="VoiceButton · "+text;
         if(tray.Text!=title)tray.Text=title;
     }

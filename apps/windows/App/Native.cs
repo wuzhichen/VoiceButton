@@ -60,7 +60,7 @@ internal static class N {
         try {int len;var s=new StringBuilder(64);return GetUserObjectInformation(d,2,s,128,out len) && s.ToString().Equals("Default",StringComparison.OrdinalIgnoreCase);}finally{CloseDesktop(d);}}
     public static string Class(IntPtr h){var b=new StringBuilder(256);GetClassName(h,b,256);return b.ToString();}
     public static bool Held(int key){return (GetAsyncKeyState(key)&0x8000)!=0;}
-    public static bool Busy(int target,bool allowLeft=false){return Held(16)||Held(17)||Held(18)||Held(91)||Held(92)||Held(target)||Held(13)||(!allowLeft&&Held(1))||Held(2);}
+    public static bool Busy(int target,bool allowLeft=false){return Held(16)||Held(17)||Held(18)||Held(91)||Held(92)||(target!=0&&Held(target))||Held(13)||(!allowLeft&&Held(1))||Held(2);}
     public static int Button(int msg,uint data){if(msg==0x207||msg==0x208)return 3;if(msg==0x20b||msg==0x20c)return (data>>16)==1?4:5;return 0;}
     public static string ButtonName(int b){return b==3?"滚轮中键":"侧键 "+b;}
     public static string KeyName(int k){switch(k){case 0:return "未配置";case 160:return "左 Shift";case 162:return "左 Ctrl";case 164:return "左 Alt";case 32:return "空格";case 165:return "右 Alt";case 163:return "右 Ctrl";case 161:return "右 Shift";default:return ((Keys)k).ToString();}}

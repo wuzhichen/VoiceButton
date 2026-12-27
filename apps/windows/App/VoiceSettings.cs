@@ -102,9 +102,12 @@ internal sealed class VoiceSettings:Form,IMessageFilter {
     void SelectTarget(){
         if(draft.Mode==Mapping.Fixed)draft.Tool=target.SelectedIndex;
         int provider=draft.Mode==Mapping.Fixed?draft.Tool:InputSource.Provider(new InputSource(Selected).Name);
+        // Installed software is only a hint. Never imply its private PTT setting was detected.
+        bool inferred=draft.Mode==Mapping.Direct&&provider<0&&installed.Count==1;
+        if(inferred)foreach(int detected in installed)provider=detected;
         proposal=provider==0?Shortcut.Create(165):provider==1?Shortcut.Create(164):null;
         string[] info={"所有输入源共用同一个按住键。","每个键盘布局单独保存，未配置的布局不触发语音。","仅模拟该工具的全局键，不切换或启动输入法。"};
-        note.Text=info[(int)draft.Mode]+"\n"+(proposal==null?"请按工具设置录制或选择按住说话键。单击切换和双击启动不适用。":proposal+" 为预设，未读取工具快捷键。请先核对按住说话设置。");
+        note.Text=info[(int)draft.Mode]+"\n"+(proposal==null?"请按工具设置录制或选择按住说话键。单击切换和双击启动不适用。":Routing.Tools[provider]+" · "+proposal+" 为预设，未读取工具快捷键。请先核对按住说话设置。");
         adopt.Enabled=proposal!=null;Display(draft.Resolve(Selected));
         feedback.Text="按住测试，等语音条出现再说话，松开后查看上方结果。测试文字关闭即清空，不会自动发送。";
     }
@@ -158,7 +161,7 @@ internal sealed class VoiceSettings:Form,IMessageFilter {
 internal sealed partial class Controller {
     VoiceSettings settings;
     void ShowSettings(){
-        if(settings!=null&&!settings.IsDisposed){settings.Activate();return;}
+        if(settings!=null&&!settings.IsDisposed){settings.WindowState=FormWindowState.Normal;settings.Activate();return;}
         if(panel!=null||output.Dirty||exiting)return;
         uint id=InputSource.Current(N.GetForegroundWindow());Reset("打开设置",false);
         settings=new VoiceSettings(cfg.Routes,id,ShowAccess,BeginTrial,EndTrial,r=>{
