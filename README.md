@@ -2,10 +2,12 @@
   <img src="https://github.com/wuzhichen/VoiceButton/raw/3e51b8f629d085cedffa81ce9bf763fb2471c77e/shared/design/VoiceButton.svg" width="104" height="104" alt="VoiceButton 鼠标与声波图标">
 </p>
 <h1 align="center">VoiceButton</h1>
-<p align="center"><strong>按住鼠标中键说话，松开成文。</strong></p>
-<p align="center">适用于 macOS 和 Windows 的原生鼠标语音输入工具</p>
+<p align="center"><strong>让普通鼠标也有语音键。</strong></p>
+<p align="center">通用鼠标语音输入控制器 · macOS / Windows</p>
 
-VoiceButton 把鼠标中键映射成输入法的「按住说话」快捷键。把光标放在想输入的位置，就能直接开口，不用把手移回键盘。你也可以改用鼠标侧键。
+VoiceButton 是一款辅助工具，把输入法或听写软件的「按住说话」快捷键绑定到鼠标中键或侧键。按住说话，松开结束，手不用移回键盘。
+
+**听写时，VoiceButton 负责触发和释放快捷键，语音识别和转写由你使用的输入法或听写软件完成。**
 
 ## 下载与设置
 
