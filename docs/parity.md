@@ -13,7 +13,9 @@
 - **权限检查**：[Permissions.swift](../apps/macos/Permissions.swift)，504×356。标题与完成数、逐项状态、说明、重新检测和关闭。绿色对号为已授权，橙色感叹号为待授权。Windows 按实际可检测能力展示，不伪造 Mac 权限。授权与实际可用性分别判断。
 - **临时听写**：main.swift 的 showPanel，450×118，顶部提示、正文框、Esc 取消。访达对应资源管理器。剪贴板冲突时保留手动复制路径，不覆盖新内容。
 
-## Windows 开发版：已实现与待验项
+## 1.1.0：已实现与待验项
+
+两端统一使用 1.1.0，设计参考仍为 macOS 0.2.1。发行验证见 [macOS](macos/README.md) 和 [Windows](windows/)。以下开发记录保留各阶段的实测范围。
 
 1. 新版 ICO 由 Windows [生成脚本](../apps/windows/Assets/MakeIcon.ps1) 读取共享参数和 SVG 制作。`tools/check.mjs` 检查构建引用、ICO 校验值和四态托盘；`tools/icons.mjs --check` 保留 1.0.0 图标回归。深浅背景、高 DPI 和减弱动态仍需实测。
 2. 菜单与设置已支持三种模式、窗口内录制及本地试说。Windows 按键盘布局（HKL）跟随输入源，共用布局的输入法共用配置。微信、豆包的建议键来自预设，未读取实际快捷键。需用真实输入法核对切换、冲突和松键。保留诊断与练习、扫描码和重置功能。

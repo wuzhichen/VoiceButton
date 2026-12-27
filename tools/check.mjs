@@ -144,4 +144,18 @@ for(const platform of ['windows','macos']){
     for(const name of readdirSync(file(base)))if(/\.(exe|zip|dmg)$/i.test(name))assert.ok(hashes.has(name),'Missing checksum: '+base+name);
   }
 }
+if(process.argv.includes('--release')){
+  const version = text('apps/macos/Info.plist').match(/<key>CFBundleShortVersionString<\/key>\s*<string>(\d+\.\d+\.\d+)<\/string>/)?.[1];
+  assert.ok(version,'Missing macOS release version');
+  includes(main,'object(forInfoDictionaryKey: "CFBundleShortVersionString")');
+  includes(menu,`const string Version="${version}"`);
+  for(const field of ['AssemblyVersion','AssemblyFileVersion']) includes(menu,`${field}("${version}.0")`);
+  const readme=text('README.md');
+  for(const [platform,asset] of [['windows','VoiceButton.exe'],['macos',`VoiceButton-macOS-${version}-arm64.zip`]]){
+    const base=`releases/${platform}/${version}/`;
+    assert.ok(readdirSync(file(base)).includes(asset),`Missing ${base}${asset}`);
+    includes(readme,`/releases/download/v${version}/${asset})`);
+  }
+  console.log(`OK: ${version} Windows and macOS version metadata, archives and README downloads.`);
+}
 console.log('Not covered: native UI, real hardware and microphone. See docs/parity.md.');

@@ -13,10 +13,12 @@ VoiceButton 是一款辅助工具，把输入法或听写软件的「按住说�
 
 | 平台 | 安装包 | 首次设置 |
 | :--- | :--- | :--- |
-| macOS 13+ · Apple 芯片 | [0.2.1 · ZIP](https://github.com/wuzhichen/VoiceButton/raw/main/releases/macos/0.2.1/VoiceButton-macOS-0.2.1-arm64.zip) | 开启辅助功能和输入监控，在菜单栏选择「语音工具与快捷键」，默认右 Option。[使用说明](apps/macos/Usage.md) |
-| Windows 10/11 · x64 | [1.0.0 · EXE](https://github.com/wuzhichen/VoiceButton/raw/main/releases/windows/1.0.0/VoiceButton.exe) | 在微信输入法里把「按住说话」设为右 Alt，右键托盘图标调整设置。[1.0.0 使用说明](https://github.com/wuzhichen/VoiceButton/blob/d0d0a90669d17815a7d8134577d545d982e65165/apps/windows/README.md) |
+| macOS 13+ · Apple 芯片 | [1.1.0 · ZIP](https://github.com/wuzhichen/VoiceButton/releases/download/v1.1.0/VoiceButton-macOS-1.1.0-arm64.zip) | 开启辅助功能和输入监控，在菜单栏选择「语音工具与快捷键」，默认右 Option。[使用说明](apps/macos/Usage.md) |
+| Windows 10/11 · x64 | [1.1.0 · EXE](https://github.com/wuzhichen/VoiceButton/releases/download/v1.1.0/VoiceButton.exe) | 右键托盘图标，选择「语音工具与快捷键」，将按住说话键与输入法设置保持一致，默认右 Alt。[使用说明](apps/windows/README.md) |
 
-Mac 版为本地签名，未经 Apple 公证。Windows 版需要 .NET Framework 4.8 或更高版本，未经商业代码签名。
+[发行说明与 SHA-256 校验值](https://github.com/wuzhichen/VoiceButton/releases/tag/v1.1.0) · [历史版本](releases/)
+
+升级前请先退出旧版。Mac 版为本地签名，未经 Apple 公证，升级后可能需要重新授权。Windows 版需要 .NET Framework 4.8 或更高版本，未经商业代码签名。
 
 ## 三种操作
 
@@ -30,10 +32,10 @@ Mac 版为本地签名，未经 Apple 公证。Windows 版需要 .NET Framework 
 
 macOS 使用 Swift / AppKit，Windows 使用 C# / WinForms 和 Win32。两端以 [Mac 0.2.1 的图标](shared/design/VoiceButton.svg)、[界面参数](shared/design/tokens.json) 和 [交互规范](shared/behavior.json) 为准。
 
-Windows 主分支已加入三种语音快捷键模式、录制与本地试说、新托盘菜单和深浅色主题。上方下载的 Windows 1.0.0 仍使用原版界面，新功能待实机验收后发布。
+从 1.1.0 起，两端统一版本号，均支持纯快捷键、自动跟随输入法、固定语音工具、快捷键录制与本地试说。Windows 按键盘布局跟随，共用布局的输入法会共用设置。
 
 - [Mac 源码与构建](apps/macos/README.md) · [Mac 验证记录](docs/macos/README.md) · [双端验收清单](docs/parity.md)
-- [Windows 开发版说明](apps/windows/README.md) · [Windows 构建](docs/windows/Development.md) · [1.0.0 实机记录](docs/windows/TestReport-1.0.0.md) · [迁移记录](docs/windows/MacParity-021.md) · [菜单与主题验证](docs/windows/TrayMenu.md) · [第三方应用听写](docs/windows/AppCapture.md)
+- [Windows 使用说明](apps/windows/README.md) · [Windows 构建](docs/windows/Development.md) · [验证记录](docs/windows/) · [迁移记录](docs/windows/MacParity-021.md) · [菜单与主题验证](docs/windows/TrayMenu.md) · [第三方应用听写](docs/windows/AppCapture.md)
 - [20 个共享手势场景](shared/tests/GestureVectors.json) · [协作约定](AGENTS.md)
 
 <details>
