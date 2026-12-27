@@ -46,6 +46,17 @@ internal class Tests:IEffects {
     static Signal Sig(SignalType t,long at,int dev){return new Signal{Type=t,At=at,Device=dev};}
     static void Extra(string dir){
         Check("x64 INPUT / RAWINPUT / header / mouse hook layout",N.Size==40&&Marshal.SizeOf(typeof(N.Raw))==48&&N.HeadSize==24&&Marshal.SizeOf(typeof(N.MouseLL))==32);
+        using(var popup=new ContextMenuStrip{Font=new Font("Microsoft YaHei UI",9.5f)}){
+            var row=new TrayRow("资源管理器空白区域听写并复制","\uE838","",true){Checked=true};
+            var title=new TrayRow("VoiceButton"){State="已启用",Recent="等待操作",Route="纯快捷键 · 右 Alt",Enabled=false};
+            popup.Items.Add(title);popup.Items.Add(row);
+            foreach(bool dark in new[]{false,true}){
+                new TrayMenu(dark).Apply(popup);
+                var handle=popup.Handle;popup.PerformLayout();popup.Size=popup.GetPreferredSize(Size.Empty);
+                using(var bitmap=new Bitmap(popup.Width,popup.Height))popup.DrawToBitmap(bitmap,new Rectangle(Point.Empty,bitmap.Size));
+                Check("tray menu bounds and check state "+(dark?"dark":"light"),row.Checked&&row.Width<=popup.Width&&row.Height>=row.Font.Height&&title.Width<=popup.Width);
+            }
+        }
         bool glyphs=true;
         foreach(var color in new[]{Color.White,Color.Black})
         for(int i=-3;i<10;i++)using(var icon=StatusArt.Glyph(i,color))glyphs&=icon.Width==40&&icon.Height==40;
