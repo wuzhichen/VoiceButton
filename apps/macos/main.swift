@@ -538,7 +538,8 @@ final class MenuController:NSObject,NSApplicationDelegate,NSMenuDelegate {
     }
     func menuNeedsUpdate(_ menu:NSMenu){
         let permissions=AccessState.read();reconnect(permissions);refreshIcon();menu.removeAllItems()
-        item("VoiceButton  0.2.1  ·  "+state);item(active ? "语音快捷键已按下" : lastStatus)
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "开发版"
+        item("VoiceButton  \(version)  ·  "+state);item(active ? "语音快捷键已按下" : lastStatus)
         let source=InputIdentity.current()
         let label=routing.mode == .direct ? "纯快捷键" : (routing.mode == .fixed ? routing.fixed : source.label)
         item(label+"   ·   "+(routing.key(source.id)?.label ?? "未设置"))
