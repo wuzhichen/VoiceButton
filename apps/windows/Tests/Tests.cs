@@ -229,6 +229,71 @@ internal class Tests:IEffects {
         match.Add(Sig(SignalType.Down,20,0));Check("raw missing -> no identity",match.Next(25,false)==null&&match.Next(51,false).Device==0);
         match.Add(Sig(SignalType.Up,55,0));Check("release does not wait",match.Next(55,true).Device==0);
         match.Add(Sig(SignalType.RawDown,75,7));match.Add(Sig(SignalType.RawDown,76,8));match.Add(Sig(SignalType.Down,77,0));Check("ambiguous devices",match.Next(77,false).Device==0);
+        match.Clear();
+        match.Add(new Signal{Type=SignalType.Down,At=100,Device=5,Passthrough=true});
+        var passDown=match.Next(100,false);
+        match.Add(new Signal{Type=SignalType.Up,At=150,Device=5,Passthrough=true});
+        var passUp=match.Next(150,false);
+        Check("passthrough matcher dequeues device-tagged signals immediately",
+            passDown!=null&&passDown.Device==5&&passDown.Passthrough&&
+            passUp!=null&&passUp.Device==5&&passUp.Passthrough&&!match.Pending);
+        Check("gesture app matching and snapshot layout",
+            Marshal.SizeOf(typeof(GestureApps.ProcessEntry))==568&&
+            GestureApps.Match("FastGestures")=="FastGestures"&&
+            GestureApps.Match("fastgestures.exe")=="FastGestures"&&
+            GestureApps.Match("WGestures")=="WGestures"&&
+            GestureApps.Match("wgestures2.EXE")=="WGestures"&&
+            GestureApps.Match("MouseInc")=="MouseInc"&&
+            GestureApps.Match("StrokesPlus")=="StrokesPlus"&&
+            GestureApps.Match("StrokesPlus.net.exe")=="StrokesPlus"&&
+            GestureApps.Match("explorer")==null&&
+            GestureApps.Match("notepad.exe")==null&&
+            GestureApps.Match("chrome")==null&&
+            GestureApps.Match("FastGesturesHelper")==null&&
+            GestureApps.Match("")==null&&
+            GestureApps.Match(null)==null);
+        var detectedApp=GestureApps.Detect(true);
+        Check("gesture app snapshot scan is exception-safe",detectedApp==null||detectedApp.Length>0);
+        var dragBeforeHold=new Tests();dragBeforeHold.Start(new Map());
+        try{
+            dragBeforeHold.g.Down(0,dragBeforeHold.p,1,dragBeforeHold.f.Copy(),10,true);
+            dragBeforeHold.Advance(60);
+            dragBeforeHold.p=new Point(20,0);dragBeforeHold.g.Move(dragBeforeHold.p);
+            dragBeforeHold.Advance(260);
+            bool quietAfterDrag=!dragBeforeHold.held&&dragBeforeHold.pressed==0&&!dragBeforeHold.g.Speaking;
+            dragBeforeHold.g.Up(260,dragBeforeHold.p,1,dragBeforeHold.f.Copy());
+            dragBeforeHold.Advance(1000);
+            Check("drag before hold suppresses dictation and click",quietAfterDrag&&dragBeforeHold.pressed==0&&dragBeforeHold.released==0&&dragBeforeHold.pairs==0&&dragBeforeHold.sink.Downs==0&&!dragBeforeHold.g.Pending);
+        }finally{dragBeforeHold.sink.Dispose();}
+        var loopBeforeHold=new Tests();loopBeforeHold.Start(new Map());
+        try{
+            loopBeforeHold.g.Down(0,loopBeforeHold.p,1,loopBeforeHold.f.Copy(),10,true);
+            loopBeforeHold.Advance(50);
+            loopBeforeHold.g.Move(new Point(20,0));loopBeforeHold.g.Move(loopBeforeHold.p);
+            loopBeforeHold.Advance(260);
+            loopBeforeHold.g.Up(260,loopBeforeHold.p,1,loopBeforeHold.f.Copy());
+            loopBeforeHold.Advance(1000);
+            Check("closed-loop drag before hold suppresses dictation",loopBeforeHold.pressed==0&&loopBeforeHold.released==0&&loopBeforeHold.pairs==0&&loopBeforeHold.sink.Downs==0);
+        }finally{loopBeforeHold.sink.Dispose();}
+        var moveWhileSpeaking=new Tests();moveWhileSpeaking.Start(new Map());
+        try{
+            moveWhileSpeaking.g.Down(0,moveWhileSpeaking.p,1,moveWhileSpeaking.f.Copy(),10,true);
+            moveWhileSpeaking.Advance(200);
+            bool started=moveWhileSpeaking.held&&moveWhileSpeaking.pressed==1&&moveWhileSpeaking.g.Speaking;
+            moveWhileSpeaking.p=new Point(60,40);moveWhileSpeaking.g.Move(moveWhileSpeaking.p);
+            moveWhileSpeaking.Advance(400);
+            bool stillSpeaking=moveWhileSpeaking.held&&moveWhileSpeaking.g.Speaking&&moveWhileSpeaking.released==0;
+            moveWhileSpeaking.g.Up(400,moveWhileSpeaking.p,1,moveWhileSpeaking.f.Copy());
+            moveWhileSpeaking.Advance(1000);
+            Check("movement after hold starts does not cancel dictation",started&&stillSpeaking&&moveWhileSpeaking.pressed==1&&moveWhileSpeaking.released==1&&!moveWhileSpeaking.held&&moveWhileSpeaking.sink.Downs==0);
+        }finally{moveWhileSpeaking.sink.Dispose();}
+        {
+            int clickWrites=0;var simulated=new Output(new Metrics(),a=>{clickWrites+=a.Length;return (uint)a.Length;});
+            using(var ctl=new Controller(null,simulated)){
+                ctl.Click(new Stroke{Passthrough=true});
+                Check("passthrough click skips synthetic mouse replay",clickWrites==0);
+            }
+        }
         foreach(string mode in new[]{"layout changed","unknown layout","selection","ime","shift","expired","off target","unknown device","window switched","cancel after second up","drag out and back","repeat down"}){
             var t=new Tests();t.Start(new Map());try{int device=mode=="unknown device"?0:1;
                 t.g.Down(0,t.p,device,t.f.Copy(),10);t.Advance(50);t.g.Up(50,t.p,device,t.f.Copy());t.Advance(140);t.g.Down(140,t.p,device,t.f.Copy(),10);

@@ -120,7 +120,7 @@ internal sealed class TrayRow:ToolStripMenuItem {
             Draw(g,Route,theme.SmallFont,theme.Accent,edge,p(49),w-2*edge,p(21));
             return;
         }
-        if(Selected||Pressed)TrayMenu.Round(g,theme.HoverBrush,new Rectangle(p(6),1,w-p(12),h-2),p(6));
+        if(Enabled&&(Selected||Pressed))TrayMenu.Round(g,theme.HoverBrush,new Rectangle(p(6),1,w-p(12),h-2),p(6));
         Draw(g,child&&Checked?"\uE73E":glyph,theme.IconFont,child?theme.Accent:theme.Muted,edge,0,p(21),h);
         if(HasDropDownItems)Draw(g,"\uE76C",theme.IconFont,theme.Muted,w-edge-p(16),0,p(16),h,true);
         int end=w-edge;
@@ -134,7 +134,7 @@ internal sealed class TrayRow:ToolStripMenuItem {
             int dw=TextRenderer.MeasureText(g,detail,theme.SmallFont,Size.Empty,TextFormatFlags.NoPadding).Width+p(4);
             Draw(g,detail,theme.SmallFont,theme.Muted,end-dw,0,dw,h,true);end-=dw+p(6);
         }
-        Draw(g,Text,Font,theme.Ink,left,0,end-left,h);
+        Draw(g,Text,Enabled?Font:theme.SmallFont,Enabled?theme.Ink:theme.Muted,left,0,end-left,h);
     }
 }
 }

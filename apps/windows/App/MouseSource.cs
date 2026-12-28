@@ -8,10 +8,10 @@ using System.Windows.Forms;
 namespace VoiceButton {
 internal enum SignalType { Down,Up,RawDown,RawUp,Cancel,Interfered,Move,Removed,Ready,Focus,Ime }
 internal sealed class Signal {
-    public SignalType Type; public int Device,Generation; public Point Point;public Target Target;public long At;public IntPtr Window;
+    public SignalType Type; public int Device,Generation; public Point Point;public Target Target;public long At;public IntPtr Window;public bool Passthrough;
     public bool Down{get{return Type==SignalType.Down||Type==SignalType.RawDown;}}
 }
-// Raw packets give identity only. A raw packet is never a second gesture driver.
+// Raw packets give identity in standard mode, or drive physical edges directly in passthrough mode.
 internal sealed class Matcher {
     readonly List<Signal> raw=new List<Signal>();readonly Queue<Signal> edges=new Queue<Signal>();
     public bool Pending{get{return edges.Count!=0;}}
@@ -20,6 +20,7 @@ internal sealed class Matcher {
     public Signal Next(long now,bool release){
         raw.RemoveAll(r=>now-r.At>110);
         if(edges.Count==0)return null;var e=edges.Peek();
+        if(e.Device>0)return edges.Dequeue();
         int idx=-1;bool amb=false;for(int i=0;i<raw.Count;i++){var r=raw[i];if(r.Down!=e.Down||Math.Abs(e.At-r.At)>35||e.Generation!=r.Generation)continue;
             if(idx>=0&&raw[idx].Device!=r.Device)amb=true;idx=i;}
         if(idx<0&&now-e.At<28&&(!release||e.Down))return null;
@@ -30,9 +31,11 @@ internal sealed class MouseSource:NativeWindow,IDisposable {
     public const int Inbox=0x8001;
     public readonly ConcurrentQueue<Signal> Queue=new ConcurrentQueue<Signal>();
     readonly IntPtr owner;readonly Probe probe;readonly Metrics stats;readonly Thread thread;readonly N.Hook callback;readonly N.EventProc changes;
-    IntPtr hook,fg,focus,ime;public volatile bool Enabled;public volatile int Button=3,Key=165; int Generation;public int CurrentGeneration{get{return Volatile.Read(ref Generation);}}public volatile int Captured;
+    IntPtr hook,fg,focus,ime;public volatile bool Enabled,Passthrough;public volatile int Button=3,Key=165; int Generation;public int CurrentGeneration{get{return Volatile.Read(ref Generation);}}public volatile int Captured;
     public volatile bool EventsOk;public volatile int Error;
     volatile bool closing;bool gate;int gatedButton;Point origin;bool sentMove;int gateGeneration;bool mouseDown;bool discardOldUp;int oldButton;
+    bool rawGate;int rawDevice,rawButton;
+    bool PassMode{get{return Passthrough&&stats.RawOk;}}
     public MouseSource(IntPtr owner,Probe probe,Metrics stats){this.owner=owner;this.probe=probe;this.stats=stats;callback=OnMouse;changes=OnEvent;
         thread=new Thread(Run){Name="VoiceButton.Mouse",IsBackground=true};thread.SetApartmentState(ApartmentState.STA);thread.Start();}
     public void Reset(){Interlocked.Increment(ref Generation);if(Handle!=IntPtr.Zero)N.PostMessage(Handle,0x8004,IntPtr.Zero,IntPtr.Zero);}
@@ -58,27 +61,83 @@ internal sealed class MouseSource:NativeWindow,IDisposable {
     public void Dispose(){Enabled=false;closing=true;IntPtr h=Handle;if(h!=IntPtr.Zero)N.PostMessage(h,0x8002,IntPtr.Zero,IntPtr.Zero);thread.Join(750);}
     protected override void WndProc(ref Message m){
         if(m.Msg==0x8002){Application.ExitThread();return;}
-        if(m.Msg==0x8004){if(gate&&gateGeneration!=CurrentGeneration){discardOldUp=true;oldButton=gatedButton;gate=false;Captured=0;}if(!gate)mouseDown=false;return;}
-        if(m.Msg==0xfe&&m.WParam.ToInt32()==2){int dev=stats.Device(m.LParam);stats.Remove(m.LParam);Send(new Signal{Type=SignalType.Removed,Device=dev,At=N.Now,Generation=Volatile.Read(ref Generation)});}
+        if(m.Msg==0x8004){
+            if(gate&&gateGeneration!=CurrentGeneration){if(!PassMode){discardOldUp=true;oldButton=gatedButton;}gate=false;Captured=0;}
+            if(rawGate&&gateGeneration!=CurrentGeneration){rawGate=false;rawDevice=0;rawButton=0;Captured=0;}
+            if(PassMode)discardOldUp=false;
+            if(!gate&&!rawGate)mouseDown=false;
+            return;
+        }
+        if(m.Msg==0xfe&&m.WParam.ToInt32()==2){
+            int dev=stats.Device(m.LParam);stats.Remove(m.LParam);
+            if(rawGate&&dev==rawDevice){rawGate=false;rawDevice=0;rawButton=0;Captured=0;}
+            Send(new Signal{Type=SignalType.Removed,Device=dev,At=N.Now,Generation=Volatile.Read(ref Generation)});
+        }
         if(m.Msg==255){N.Raw r;if(N.ReadMouse(m.LParam,out r)&&r.flags!=0){
             if((r.flags&0xc00)!=0)stats.RawWheel++;
             if(r.extra==unchecked((uint)N.Tag.ToUInt64())){base.WndProc(ref m);return;}
-            int mask=1<<(4+(Button-3)*2);if((r.flags&(mask*3))!=0){int dev=stats.Device(r.h.device);long now=N.Now;
-                for(int i=0;i<=1;i++)if((r.flags&(mask<<i))!=0){stats.Raw(i==0,now,dev);
-                    if(dev!=0&&Enabled&&r.extra!=unchecked((uint)N.Tag.ToUInt64()))Send(new Signal{Type=i==0?SignalType.RawDown:SignalType.RawUp,Device=dev,At=now,Generation=Volatile.Read(ref Generation)});}
+            int btn=Button;
+            int mask=1<<(4+(btn-3)*2);
+            if(PassMode){
+                HandleRawPassthrough(r,btn,mask);
+            }else{
+                if(rawGate){rawGate=false;rawDevice=0;rawButton=0;Captured=gate?1:0;Notify(SignalType.Cancel);}
+                if((r.flags&(mask*3))!=0){int dev=stats.Device(r.h.device);long now=N.Now;
+                    for(int i=0;i<=1;i++)if((r.flags&(mask<<i))!=0){stats.Raw(i==0,now,dev);
+                        if(dev!=0&&Enabled)Send(new Signal{Type=i==0?SignalType.RawDown:SignalType.RawUp,Device=dev,At=now,Generation=Volatile.Read(ref Generation)});}
+                }
             }
         }}base.WndProc(ref m);
+    }
+    void HandleRawPassthrough(N.Raw r,int btn,int mask){
+        int dev=stats.Device(r.h.device);long now=N.Now;
+        int activeMask=rawGate?(1<<(4+(rawButton-3)*2)):mask;
+        if((r.flags&(activeMask*3))!=0){
+            for(int i=0;i<=1;i++){
+                if((r.flags&(activeMask<<i))==0)continue;
+                stats.Raw(i==0,now,dev);
+                if(dev==0)continue;
+                if(i==0){
+                    if(!Enabled)continue;
+                    if(rawGate){Notify(SignalType.Cancel);continue;}
+                    Point pt;
+                    if(!N.GetCursorPos(out pt)){Notify(SignalType.Interfered);continue;}
+                    var v=probe.Latest;
+                    if(!v.T.Valid||!Rules.Fresh(now,v.Start)||!probe.Matches(v.T)||N.Busy(Key)||v.T.Compose){
+                        if(!Rules.Fresh(now,v.Start))probe.Request();
+                        Notify(SignalType.Interfered);continue;
+                    }
+                    var f=v.T.Copy();f.Hit=N.WindowFromPoint(pt);f.OverEditor=v.Rect.Contains(pt)&&N.GetAncestor(f.Hit,2)==f.Window;
+                    rawGate=true;rawDevice=dev;rawButton=btn;origin=pt;sentMove=false;gateGeneration=Volatile.Read(ref Generation);Captured=1;
+                    Send(new Signal{Type=SignalType.Down,Device=dev,Point=pt,At=now,Target=f,Generation=gateGeneration,Passthrough=true});
+                }else if(rawGate&&dev==rawDevice){
+                    rawGate=false;rawDevice=0;rawButton=0;Captured=0;
+                    Point pt;if(!N.GetCursorPos(out pt))pt=origin;
+                    Send(new Signal{Type=SignalType.Up,Device=dev,Point=pt,At=now,Generation=gateGeneration,Passthrough=true});
+                }
+            }
+        }
+        int other=r.flags&~(activeMask*3);
+        if(dev!=0&&Enabled&&(other&(0x0001|0x0004|0x0010|0x0040|0x0100|0x0c00))!=0)Notify(SignalType.Interfered);
     }
     IntPtr Pass(int code,IntPtr w,IntPtr l){return N.CallNextHookEx(hook,code,w,l);}
     IntPtr OnMouse(int code,IntPtr w,IntPtr l){
         if(code<0||closing)return Pass(code,w,l);int msg=w.ToInt32();
-        if(msg==0x200&&(!gate||sentMove)){if(Enabled)probe.WakeIfStale(N.Now);return Pass(code,w,l);}
+        bool activeGate=gate||rawGate;
+        if(msg==0x200&&(!activeGate||sentMove)){if(Enabled)probe.WakeIfStale(N.Now);return Pass(code,w,l);}
         try{
             var r=(N.MouseLL)Marshal.PtrToStructure(l,typeof(N.MouseLL));
             if(r.extra==N.Tag){stats.Tagged++;return Pass(code,w,l);}
             int b=N.Button(msg,r.data);if((r.flags&1)!=0){if(b==Button||msg==0x20a)stats.Other++;return Pass(code,w,l);}
             if(msg==0x200){double dx=r.pt.X-(double)origin.X,dy=r.pt.Y-(double)origin.Y;double limit=Math.Max(10,N.GetDpiForWindow(probe.Latest.T.Window)/9.6);if(dx*dx+dy*dy>limit*limit){sentMove=true;Send(new Signal{Type=SignalType.Move,Point=r.pt,At=N.Now,Generation=gateGeneration});}return Pass(code,w,l);}
             if(msg==0x20a||msg==0x20e)stats.Wheel++;
+            if(PassMode){
+                if(gate){gate=false;mouseDown=false;Captured=rawGate?1:0;Notify(SignalType.Cancel);}
+                discardOldUp=false;
+                if(b==Button){stats.Standard(msg==0x207||msg==0x20b,N.Now);return Pass(code,w,l);}
+                if(Enabled&&(msg==0x201||msg==0x204||msg==0x20a||msg==0x20e||b!=0))Notify(SignalType.Interfered);
+                return Pass(code,w,l);
+            }
             if(discardOldUp&&b==oldButton){discardOldUp=false;if(msg==0x208||msg==0x20c)return (IntPtr)1;}
             if(b==0||b!=Button&&(!gate||b!=gatedButton)){
                 if(Enabled&&(msg==0x201||msg==0x204||msg==0x20a||msg==0x20e||b!=0))Notify(SignalType.Interfered);return Pass(code,w,l);}

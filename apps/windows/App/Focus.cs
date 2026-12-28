@@ -43,6 +43,65 @@ internal static class Access {
         return deny.Contains(p)||cls=="ConsoleWindowClass"||cls=="CASCADIA_HOSTING_WINDOW_CLASS"||cls=="Credential Dialog Xaml Host"||cls=="#32768"||cls=="Shell_TrayWnd"||cls=="Shell_SecondaryTrayWnd";
     }
 }
+internal static class GestureApps {
+    [DllImport("kernel32.dll",SetLastError=true)] static extern IntPtr CreateToolhelp32Snapshot(uint flags,uint pid);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool Process32First(IntPtr snap,ref ProcessEntry entry);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool Process32Next(IntPtr snap,ref ProcessEntry entry);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
+    internal struct ProcessEntry {
+        public uint size,usage,pid;
+        public UIntPtr heap;
+        public uint module,threads,parent;
+        public int priority;
+        public uint flags;
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=260)] public string exe;
+    }
+    internal const int CacheMs=2000;
+    static readonly object gate=new object();
+    static bool hasCache;
+    static long cachedAt;
+    static string cached;
+    public static string Match(string processName){
+        if(String.IsNullOrWhiteSpace(processName))return null;
+        string name=processName.Trim();
+        if(name.EndsWith(".exe",StringComparison.OrdinalIgnoreCase))name=name.Substring(0,name.Length-4);
+        switch(name.ToLowerInvariant()){
+            case "fastgestures":return "FastGestures";
+            case "wgestures":
+            case "wgestures2":return "WGestures";
+            case "mouseinc":return "MouseInc";
+            case "strokesplus":
+            case "strokesplus.net":return "StrokesPlus";
+            default:return null;
+        }
+    }
+    public static string Detect(bool force=false){
+        lock(gate){
+            long now=N.Now;
+            if(!force&&hasCache&&now>=cachedAt&&now-cachedAt<CacheMs)return cached;
+            string found=Scan();
+            cached=found;cachedAt=now;hasCache=true;
+            return found;
+        }
+    }
+    static string Scan(){
+        IntPtr snap=IntPtr.Zero;
+        try{
+            snap=CreateToolhelp32Snapshot(2,0);
+            if(snap==IntPtr.Zero||snap==new IntPtr(-1))return null;
+            var entry=new ProcessEntry{size=(uint)Marshal.SizeOf(typeof(ProcessEntry))};
+            if(!Process32First(snap,ref entry))return null;
+            do{
+                string hit=Match(entry.exe);
+                if(hit!=null)return hit;
+            }while(Process32Next(snap,ref entry));
+        }catch{}finally{
+            if(snap!=IntPtr.Zero&&snap!=new IntPtr(-1))CloseHandle(snap);
+        }
+        return null;
+    }
+}
 internal sealed class ProcCache {
     struct Entry { public string Name; public bool Ordinary; public long At; }
     internal const int TtlMs=30000,MaxEntries=64;

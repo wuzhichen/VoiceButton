@@ -22,7 +22,7 @@ internal sealed class Sink:NativeWindow,IDisposable {
 internal sealed partial class Controller:ApplicationContext,IEffects {
     readonly Settings cfg;readonly Metrics m=new Metrics();readonly Probe probe;readonly Sink sink;readonly Gesture gesture;readonly Matcher matcher=new Matcher();readonly Output output;
     readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer(); MouseSource source;Capture panel,parked;Diagnostics diag;bool paused,locked,asleep,exiting,resetting;
-    string last="等待操作"; long lastCheck,releaseRetry,verifyBy,recentUp;uint lastInput;int pass;Stroke verify;long ticket;IntPtr speakingWindow,speakingFocus;
+    string last="等待操作",gestureApp=null; long lastCheck,releaseRetry,verifyBy,recentUp;uint lastInput;int pass;Stroke verify;long ticket;IntPtr speakingWindow,speakingFocus;
     Shortcut activeChord;
     uint originalLayout,heldLayout;
     IntPtr originalWindow;
@@ -39,17 +39,45 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
         paused=diagnostic;gesture=new Gesture(this);probe=new Probe();sink=new Sink();sink.Inbox=Drain;sink.Shutdown=Quit;sink.Open=()=>{last="已在运行，沿用本实例";ShowDiag();};
         sink.Theme=()=>{Look.Refresh();LoadArt();RefreshTray();};
         sink.Power=on=>{asleep=!on;Reset(on?"已唤醒，等待下一次按下":"已挂起",false);};sink.Session=on=>{locked=!on;Reset(on?"会话已恢复":"会话已锁定",false);};
-        InitTray();Connect();SystemEvents.UserPreferenceChanged+=OnPreferenceChanged;themeHooked=true;timer.Interval=120;timer.Tick+=(o,e)=>Pump();timer.Start();if(diagnostic)ShowDiag();
+        InitTray();
+#if !LOCAL_PIPELINE
+        gestureApp=GestureApps.Detect(true);
+#endif
+        Connect();SystemEvents.UserPreferenceChanged+=OnPreferenceChanged;themeHooked=true;timer.Interval=120;timer.Tick+=(o,e)=>Pump();timer.Start();if(diagnostic)ShowDiag();
     }
     void OnPreferenceChanged(object sender,UserPreferenceChangedEventArgs e){
         if(!exiting&&sink!=null&&sink.Handle!=IntPtr.Zero)N.PostMessage(sink.Handle,0x8005,IntPtr.Zero,IntPtr.Zero);
     }
     void SyncProbe(){if(probe!=null)probe.Suspended=exiting||locked||asleep||(!Online&&probe.Practice==IntPtr.Zero);}
     void Connect(){if(source!=null){Reset("重新连接",false);source.Dispose();}m.HookOk=m.RawOk=false;source=new MouseSource(sink.Handle,probe,m);Apply();}
-    void Apply(){gesture.Hold=cfg.Hold;gesture.AllowDouble=cfg.Double;gesture.Guard=cfg.Guard&&cfg.Button==3;gesture.DoubleMs=Math.Min(500,Math.Max(250,(int)N.GetDoubleClickTime()));
-        if(source!=null){source.Button=cfg.Button;source.Key=CurrentKey;source.Enabled=Online&&panel==null&&!output.Dirty;
+    void SyncPassthrough(){
 #if LOCAL_PIPELINE
-        source.Enabled=false;
+        return;
+#else
+        if(source==null||gesture.Active||gesture.Speaking||retrying||testing)return;
+        bool pass=gestureApp!=null&&cfg.Button==3;
+        if(source.Passthrough==pass)return;
+        source.Passthrough=pass;
+        source.Reset();
+        matcher.Clear();
+        if(gesture.Pending||verify!=null)Reset(pass?"检测到 "+gestureApp+"，已切换中键直通":"已恢复标准中键模式",false);
+#endif
+    }
+    void RefreshGestureApp(bool force=false){
+#if LOCAL_PIPELINE
+        return;
+#else
+        string detected=GestureApps.Detect(force);
+        bool changed=detected!=gestureApp;
+        gestureApp=detected;
+        SyncPassthrough();
+        if(changed)RefreshTray();
+#endif
+    }
+    void Apply(){gesture.Hold=cfg.Hold;gesture.AllowDouble=cfg.Double;gesture.Guard=cfg.Guard&&cfg.Button==3;gesture.DoubleMs=Math.Min(500,Math.Max(250,(int)N.GetDoubleClickTime()));
+        if(source!=null){source.Button=cfg.Button;source.Key=CurrentKey;source.Passthrough=gestureApp!=null&&cfg.Button==3;source.Enabled=Online&&panel==null&&!output.Dirty;
+#if LOCAL_PIPELINE
+        source.Passthrough=false;source.Enabled=false;
 #endif
 }SyncProbe();RefreshTray();}
     void Reset(string why,bool restore){if(resetting)return;resetting=true;
@@ -114,7 +142,8 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
     }
     bool StillSpeakingHere(){int pid;return N.GetForegroundWindow()==speakingWindow&&N.Focus(speakingWindow,out pid)==speakingFocus;}
     void Pump(){if(exiting||resetting)return;long now=N.Now;
-        if(now>=nextTheme){Look.Refresh();LoadArt();RefreshTray();}
+        if(now>=nextTheme){Look.Refresh();LoadArt();RefreshGestureApp();RefreshTray();}
+        else SyncPassthrough();
         if(output.Dirty&&!testing&&!retrying&&!gesture.Speaking&&now>=releaseRetry){releaseRetry=now+200;if(output.Release()){last="按键已释放";Apply();}}
         if(!gesture.Speaking&&!testing&&!retrying)source.Key=CurrentKey;
         if((gesture.Speaking||retrying)&&(!Online||!N.DefaultDesktop()))Reset("监听或桌面已中断",false);
@@ -133,7 +162,7 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
                 if(s.Generation!=source.CurrentGeneration)continue;
                 if(s.Device>0)m.Matched++;
                 if(s.Down){if(now-s.At>350||!probe.Matches(s.Target)||N.Busy(CurrentKey)){Reset("等待过久或焦点变化",false);break;}
-                    double dpi=N.GetDpiForWindow(s.Target.Window);gesture.Down(s.At,s.Point,s.Device,s.Target,Math.Max(10,dpi/9.6));}
+                    double dpi=N.GetDpiForWindow(s.Target.Window);gesture.Down(s.At,s.Point,s.Device,s.Target,Math.Max(10,dpi/9.6),s.Passthrough);}
                 else{int id=gesture.Speaking?gesture.Device:s.Device;
                     if(!gesture.Speaking&&id==0&&gesture.Device!=0){gesture.NoDouble();id=gesture.Device;}
                     gesture.Up(s.At,s.Point,id,probe.Current(s.Point,CurrentKey));}
@@ -206,7 +235,9 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
         else if(panel!=null){if(normal&&down&&panel.Ready){last="等待转写";panel.Finish();}else{last=down?"听写已中断":"尚未启动听写";panel.Recover(last);Apply();}}
         else last=normal?(gesture.Guard?"已释放，已隔离长按与尾随点击":"已释放，长按未补点击"):"已取消";
         RefreshTray();}
-    public void Click(Stroke s){Point p;if(!Online||panel!=null||output.Dirty||source.Captured!=0||!N.GetCursorPos(out p))return;
+    public void Click(Stroke s){
+        if(s.Passthrough||(source!=null&&source.Passthrough&&m.RawOk)){last="原生点击已直通";return;}
+        Point p;if(!Online||panel!=null||output.Dirty||source.Captured!=0||!N.GetCursorPos(out p))return;
 #if LOCAL_PIPELINE
         p=center;
 #endif
