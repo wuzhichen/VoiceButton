@@ -6,7 +6,7 @@
 
 - `bash apps/macos/test.sh --offline-lab` 通过 14 组自检、64 个共享场景、7168 组延迟和 900 组长按边界。另两轮重复运行独立控件测试，三轮各 6 项通过。单行框未提供组字范围，多行框明确没有组字，两者在 196 毫秒间隔下各模拟一次回车。通过单行框向辅助功能公开的文本单元发送编辑或开始组字通知，两者均能取消待发回车。窗口不能成为主窗口或接收键盘焦点，忽略鼠标事件。
 - `node tools/gesture-sweep.mjs` 和 `apps/macos/build/vector-tests --check build/GestureSweep.json` 通过 5661/5661，包含原有 64 项。固定两次按下间隔为 196 毫秒，分别遍历每次短按持续 1 至 179 毫秒的组合。明确没有组字和组字状态未知各 32041 组，每组模拟一次回车。另 32041 组同时具有未知标记和明确的组字信号，均为零次。
-- 正式和测试目标的 Swift 警告视作错误检查、图标、历史归档及本地签名均通过。受测成品 `apps/macos/build/VoiceButton.app`，主程序 SHA-256 为 `ceede80e1f6a08da3f3f8a384eff401ab5691af789954ef346ef86b7c55a41c9`。
+- 正式和测试目标的 Swift 警告视作错误检查、图标、历史归档及本地签名均通过。最近动作和 Windows 一样，任一按松或最后复核缺少组字状态时，发送后显示“已发送 Enter · 组字未知”。加入该提示后的受测成品为 `apps/macos/build/VoiceButton.app`，主程序 SHA-256 为 `31e17d5eb4c798ac44861160446e08ef0a19e73d6b2490b50c9dd0dff1732473`。
 
 ### 同版本 Electron 的离线对照
 

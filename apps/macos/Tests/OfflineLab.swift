@@ -115,7 +115,8 @@ private func checkFixture(_ pid: pid_t, _ trial: Disturbance, _ watched: inout A
             guard let values = AXMetadata.inputRanges(element),
                   AXMetadata.composition(values) == .unavailable,
                   AXMetadata.selection(values)?.length == 0, editable(element),
-                  checkDouble(element, pid, allow: true) else { return }
+                  checkDouble(element, pid, allow: true),
+                  lastStatus == "已发送 Enter · 组字未知" else { return }
             if trial.useSingleLine { watched = element }
             results.insert("unknown-composition")
             return
@@ -127,7 +128,7 @@ private func checkFixture(_ pid: pid_t, _ trial: Disturbance, _ watched: inout A
             let allowed = editable(element) && pos.length == 0 && composition == .clear
             guard checkDouble(element, pid, allow: allowed) else { return }
             if !editable(element) { results.insert("read-only") }
-            else if allowed && pos.count == 2 && pos.offset == 1 {
+            else if allowed && pos.count == 2 && pos.offset == 1 && lastStatus == "已发送一次普通 Enter" {
                 let different = ClickCaret()
                 guard different.accepts(0), editorBlockReason(element, caret: different) == "未发送：光标位置已变化" else { return }
                 if !trial.useSingleLine { watched = element }

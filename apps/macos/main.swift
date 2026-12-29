@@ -103,11 +103,14 @@ struct Focus {
         return CFEqual(lhs,rhs)
     }
 }
-// Only touched on returnQueue in production. Both taps and the final recheck
-// share the original insertion point, never any characters from the editor.
+// Both taps and the final recheck share the original insertion point. Only
+// returnQueue updates the pair. The main queue reads its final status on success.
 final class ClickCaret {
     private var location:Int?
-    func accepts(_ offset:Int)->Bool {
+    private var missingComposition=false
+    var sentStatus:String {missingComposition ? "已发送 Enter · 组字未知" : "已发送一次普通 Enter"}
+    func accepts(_ offset:Int,composition:AXMetadata.Composition = .clear)->Bool {
+        if composition == .unavailable {missingComposition=true}
         if let location=location {return location==offset}
         location=offset
         return true
@@ -590,7 +593,7 @@ func editorBlockReason(_ el:AXUIElement,caret:ClickCaret)->String? {
     if let s=selected,s.length>0 {return "未发送：存在选中文字"}
     guard let selection=selected else{return "未发送：无法确认单一插入点"}
     guard permitsReturn(selection.length,composition) else{return "未发送：输入法组字范围无效"}
-    guard caret.accepts(selection.location) else{return "未发送：光标位置已变化"}
+    guard caret.accepts(selection.location,composition:composition) else{return "未发送：光标位置已变化"}
     return nil
 }
 func returnBlockReason(_ click:Click,at point:CGPoint)->String? {
@@ -599,7 +602,7 @@ func returnBlockReason(_ click:Click,at point:CGPoint)->String? {
         #if VECTOR_TESTS
         if let editor=offlineEditor {return editorBlockReason(editor,caret:click.caret)}
         #endif
-        return nil
+        return click.caret.accepts(0,composition:simComposition) ? nil : "未发送"
     }
     let target=click.focus
     guard let el=target.node,target.same(focusedElement(target.pid)) else{return "未发送：输入焦点已变化"}
@@ -651,7 +654,8 @@ func completeReturn(_ request:PendingReturn,_ reason:String?,checkedAt:Double){
     guard focus.same(currentFocus()),returnStillValid(request),GestureTime.fresh(checkedAt,at:now()) != nil else {lastStatus="未发送：输入焦点已变化或复核超时";return}
     if testing {
         for e in [down,up]{precondition(e.getIntegerValueField(.keyboardEventKeycode)==36 && e.flags.isEmpty);returns.append(e.type == .keyDown ? 36 : -36)}
-    } else {down.postToPid(focus.pid);up.postToPid(focus.pid);lastStatus="已发送一次 Enter"}
+    } else {down.postToPid(focus.pid);up.postToPid(focus.pid)}
+    lastStatus=request.click.caret.sentStatus
 }
 let returnQueue=DispatchQueue(label:"VoiceButton.Return",qos:.userInitiated)
 func emitReturn(_ token:Int){
@@ -1020,7 +1024,9 @@ if testing {
     print("PASS: physical short-tap intervals, cancelled pair feedback, stable caret, resets after holds and device changes")
     resetCase();tap();precondition(returns.isEmpty);tap();precondition(returns==[36,-36]);tap();tap();precondition(returns==[36,-36])
     resetCase();simSelection=4;tap();tap();precondition(returns.isEmpty)
-    resetCase();simComposition = .unavailable;tap();tap();precondition(returns==[36,-36])
+    resetCase();simComposition = .unavailable;tap();simComposition = .clear;tap()
+    precondition(returns==[36,-36] && lastStatus=="已发送 Enter · 组字未知")
+    resetCase();tap();tap();precondition(returns==[36,-36] && lastStatus=="已发送一次普通 Enter")
     resetCase();simComposition = .unavailable;tap();simComposition = .active;tap();precondition(returns.isEmpty)
     resetCase();simComposition = .active;tap();simComposition = .unavailable;tap();precondition(returns.isEmpty)
     resetCase();simComposition = .invalid;tap();tap();precondition(returns.isEmpty)
