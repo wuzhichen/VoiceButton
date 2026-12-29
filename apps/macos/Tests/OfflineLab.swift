@@ -37,20 +37,43 @@ func runFixture() {
     application.run()
 }
 
+// Exercise both physical edges of each tap, the delayed commit and the
+// production AX checks against this process's isolated AppKit fixture. Only
+// the device, clock and focus identity are simulated. --check never posts keys.
+private func checkDouble(_ element: AXUIElement, _ pid: pid_t, allow: Bool) -> Bool {
+    precondition(testing && NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == fixtureID)
+    cancelClicks()
+    clock += 1
+    simFocus = pid
+    returns = []
+    for _ in 0..<2 {
+        input(1, 3, true)
+        clock += 0.05
+        input(1, 3, false)
+        clock += 0.07
+    }
+    guard let request = pendingReturn else { return false }
+    let reason = editorBlockReason(element)
+    completeReturn(request, reason)
+    completeReturn(request, reason)
+    return pendingReturn == nil && (reason == nil) == allow && returns == (allow ? [36, -36] : [])
+}
+
 private func checkFixture(_ pid: pid_t) -> Set<String> {
     let app = AXUIElementCreateApplication(pid)
     var results = Set<String>()
     func visit(_ element: AXUIElement, _ depth: Int) {
         guard depth < 5 else { return }
         if attr(element, "AXSubrole") as? String == "AXSecureTextField" {
-            if !editable(element) { results.insert("secure") }
+            if checkDouble(element, pid, allow: false) { results.insert("secure") }
             return
         }
         if attr(element, "AXRole") as? String == "AXTextArea" {
             guard let pos = readPosition(element),
                   let values = AXMetadata.read(element, [AXMetadata.markedKey, AXMetadata.legacyMarkedKey]),
                   let marked = AXMetadata.markedLength(values) else { return }
-            let allowed = permitsReturn(pos.length, marked)
+            let allowed = editable(element) && permitsReturn(pos.length, marked)
+            guard checkDouble(element, pid, allow: allowed) else { return }
             if !editable(element) { results.insert("read-only") }
             else if allowed && pos.count == 2 && pos.offset == 1 { results.insert("caret") }
             else if !allowed && marked == 1 { results.insert("composition") }
@@ -97,12 +120,12 @@ func runOfflineLab() throws {
                 continue
             }
             guard host.isFinishedLaunching, host.activationPolicy == .accessory else { continue }
-            if !watching {
+            if fields.count < 5 { fields = checkFixture(pid) }
+            if fields.count == 5 && !watching {
                 watching = clickMonitor.start(pid)
                 let click = Click(focus: Focus(pid: pid, node: nil), point: .zero, device: 1, time: 0)
                 pendingReturn = PendingReturn(click: click, token: generation, released: 0)
             }
-            if fields.count < 5 { fields = checkFixture(pid) }
         }
         guard let host = child, host.isTerminated, added.contains(host.processIdentifier),
               removed.contains(host.processIdentifier), watching, pendingReturn == nil,
@@ -110,7 +133,7 @@ func runOfflineLab() throws {
             print("FAIL: fixture \(trial), fields=\(fields.sorted()), observing=\(watching), cancelled=\(pendingReturn == nil), added=\(added.count), removed=\(removed.count)")
             exit(1)
         }
-        print("PASS: offline accessory \(trial), launch/exit, AX caret, selection, composition, read-only, secure, focus cancellation")
+        print("PASS: offline accessory \(trial), launch/exit, one simulated Return at AX caret, selection/composition/read-only/secure blocked, focus cancellation")
     }
 }
 

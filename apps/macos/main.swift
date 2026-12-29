@@ -115,10 +115,13 @@ func editable(_ el:AXUIElement)->Bool {
     let sub=values["AXSubrole"] as? String ?? ""
     let enabled=(values["AXEnabled"] as? Bool) != false && (values["AXReadOnly"] as? Bool) != true
     guard permits(role,sub,enabled,true) else{return false}
-    let declared=values["AXEditable"] as? Bool
-    let selfEditable=asNode(values["AXEditableAncestor"]).map{CFEqual($0,el)} ?? false
-    let rich=role=="AXWebArea" || role=="AXGroup"
-    return declared ?? (selfEditable || (!rich && (writable(el,"AXValue") || writable(el,"AXSelectedText"))))
+    if let declared=values["AXEditable"] as? Bool {return declared}
+    // Electron may name a read-only text field as its own editable ancestor.
+    // A settable selection range only proves that the user can select text.
+    if role=="AXWebArea" || role=="AXGroup" {
+        guard let ancestor=asNode(values["AXEditableAncestor"]),CFEqual(ancestor,el) else{return false}
+    }
+    return writable(el,"AXValue") || writable(el,"AXSelectedText")
 }
 // Mouse gating operates on Quartz button 2. IOHID usage 3 still drives voice.
 var protect = testing || prefs.bool(forKey:"guardCaret")
@@ -154,6 +157,7 @@ var mg=MiddleGate()
 final class GateRunner {
     private var lock=os_unfair_lock()
     private var thread:Thread?,runLoop:CFRunLoop?,port:CFMachPort?,source:CFRunLoopSource?
+    private var preferredLocation:CGEventTapLocation?
     private var pendingMouse:CGEvent?,gateState=MiddleGate()
     private var pressToken:Int?
     private var runningFlag=false,pausedFlag=false,protectFlag=false,triggerFlag:UInt32=3,thresholdVal=0.18
@@ -171,12 +175,12 @@ final class GateRunner {
     // Quartz and HID can arrive in either order. Bind a delayed cancellation
     // to the original HID press, even when the event has no timestamp.
     func beginPress(_ token:Int)->Bool {
-        synced{pressToken=token;tailUntil=0;return gateState.passed}
+        synced{pressToken=token;return gateState.passed || ProcessInfo.processInfo.systemUptime<tailUntil}
     }
     func endPress(){synced{pressToken=nil}}
     func clearPendingIfIdle(){
         synced{
-            guard !heldVoice else{return}
+            guard !heldVoice,!gateState.discard else{return}
             pendingMouse=nil;gateState.downAt=nil;gateState.origin=nil;gateState.discard=false;gateState.passed=false
         }
     }
@@ -193,8 +197,9 @@ final class GateRunner {
             return true
         }
     }
-    func install(){
+    func install(_ location:CGEventTapLocation){
         syncConfig()
+        if synced({thread != nil && preferredLocation != location}) {remove()}
         guard synced({thread==nil}),protect,trigger==3,running,!paused else{return}
         let ready=DispatchSemaphore(value:0)
         let worker=Thread{[weak self] in
@@ -209,10 +214,16 @@ final class GateRunner {
             let rl=CFRunLoopGetCurrent()!
             let mask=[CGEventType.otherMouseDown,.otherMouseDragged,.otherMouseUp].reduce(UInt64(0)){$0 | (1 << $1.rawValue)}
             let refcon=Unmanaged.passUnretained(self).toOpaque()
-            guard let tap=CGEvent.tapCreate(tap:.cgSessionEventTap,place:.tailAppendEventTap,options:.defaultTap,eventsOfInterest:mask,callback:{proxy,type,event,userInfo in
+            let callback:CGEventTapCallBack={proxy,type,event,userInfo in
                 guard let userInfo=userInfo else{return Unmanaged.passUnretained(event)}
                 return Unmanaged<GateRunner>.fromOpaque(userInfo).takeUnretainedValue().handle(proxy:proxy,type:type,event:event)
-            },userInfo:refcon) else{ready.signal();return}
+            }
+            func create(_ point:CGEventTapLocation)->CFMachPort? {
+                CGEvent.tapCreate(tap:point,place:.tailAppendEventTap,options:.defaultTap,
+                                  eventsOfInterest:mask,callback:callback,userInfo:refcon)
+            }
+            guard let tap=create(location) ?? (location == .cgAnnotatedSessionEventTap ? create(.cgSessionEventTap) : nil)
+                else{ready.signal();return}
             let src=CFMachPortCreateRunLoopSource(kCFAllocatorDefault,tap,0)
             let attached=self.synced{()->Bool in
                 guard self.thread === Thread.current,src != nil else{return false}
@@ -227,7 +238,7 @@ final class GateRunner {
             if let src=src {CFRunLoopRemoveSource(rl,src,.commonModes)}
         }
         worker.name="VoiceButton.MiddleGate";worker.qualityOfService = .userInteractive
-        synced{thread=worker};worker.start()
+        synced{preferredLocation=location;thread=worker};worker.start()
         _ = ready.wait(timeout:.now()+1.0)
     }
     func remove(){
@@ -301,6 +312,12 @@ func gestureAppName(_ bundleId:String?,_ localizedName:String?)->String? {
 struct GestureTools {
     private(set) var names=Set<String>()
     private(set) var deferred=false
+    // Let gesture utilities see the original stream first, then suppress
+    // long presses and any middle clicks they replay to the target app.
+    func filterLocation(protect:Bool,trigger:UInt32,paused:Bool)->CGEventTapLocation? {
+        guard protect,trigger==3,!paused else{return nil}
+        return names.isEmpty ? .cgSessionEventTap : .cgAnnotatedSessionEventTap
+    }
     mutating func update(_ found:Set<String>,force:Bool=false){
         if force || names != found {names=found;deferred=true}
     }
@@ -332,8 +349,8 @@ func applyDeferredGate(){
         return
     }
     guard gestureTools.takeChange(busy:owner != nil || active || gate.handlingButton) else{return}
-    if paused || !protect || trigger != 3 || !gestureTools.names.isEmpty {removeGate()}
-    else {gate.install()}
+    guard let location=gestureTools.filterLocation(protect:protect,trigger:trigger,paused:paused) else{removeGate();return}
+    gate.install(location)
 }
 func removeGate(){gate.remove();mg=MiddleGate()}
 func cancelDraggedPress(_ token:Int){
@@ -448,19 +465,25 @@ func cancelClicks(){
 func clickDown(_ device:UInt32){
     if pendingReturn != nil {cancelClicks()}
     press=nil
-    guard device != 0,doubleEnabled,began>=blockedUntil,let focus=currentFocus() else {cancelClicks();return}
+    guard doubleEnabled,began>=blockedUntil else {cancelClicks();return}
+    guard device != 0 else {lastStatus="双击不可用：无法确认鼠标";cancelClicks();return}
+    guard let focus=currentFocus() else {lastStatus="双击不可用：无法确认输入焦点";cancelClicks();return}
     press=Click(focus:focus,point:downPoint,device:device,time:began)
 }
-func returnBlockReason(_ target:Focus)->String? {
-    if testing {return simEditable && permitsReturn(simSelection,simMarked) ? nil : "未发送"}
-    guard let el=target.node,target.same(focusedElement(target.pid)),editable(el) else{return "未发送：无法确认可编辑"}
-    let keys=[AXMetadata.selectionKey,AXMetadata.markedKey,AXMetadata.legacyMarkedKey]
-    guard let values=AXMetadata.read(el,keys) else{return "未发送：无法确认选区或组字"}
-    let selected=AXMetadata.range(values[AXMetadata.selectionKey])?.length
+func editorBlockReason(_ el:AXUIElement)->String? {
+    guard editable(el) else{return "未发送：无法确认可编辑文本框"}
+    guard let values=AXMetadata.inputRanges(el) else{return "未发送：无法读取选区或组字状态"}
+    let selected=AXMetadata.selectionLength(values)
     let marked=AXMetadata.markedLength(values)
     if let m=marked,m>0 {return "未发送：输入法组字中"}
     if let s=selected,s>0 {return "未发送：存在选中文字"}
-    return permitsReturn(selected,marked) ? nil : "未发送：无法确认选区或组字"
+    guard let selection=selected else{return "未发送：无法确认单一插入点"}
+    return permitsReturn(selection,marked) ? nil : "未发送：无法确认输入法组字状态"
+}
+func returnBlockReason(_ target:Focus)->String? {
+    if testing {return simEditable && permitsReturn(simSelection,simMarked) ? nil : "未发送"}
+    guard let el=target.node,target.same(focusedElement(target.pid)) else{return "未发送：输入焦点已变化"}
+    return editorBlockReason(el)
 }
 func returnStillValid(_ request:PendingReturn)->Bool {
     running && !paused && doubleEnabled && generation==request.token && pendingReturn?.token==request.token &&
@@ -475,7 +498,9 @@ func completeReturn(_ request:PendingReturn,_ reason:String?){
     let focus=request.click.focus
     if !testing {
         guard AccessState.read().ready,let devices=IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice>,
-              devices.contains(where:{IOHIDDeviceGetService($0)==request.click.device}) else{return}
+              devices.contains(where:{IOHIDDeviceGetService($0)==request.click.device}) else{
+            lastStatus="未发送：请检查权限和鼠标连接";return
+        }
     }
     guard let down=CGEvent(keyboardEventSource:nil,virtualKey:36,keyDown:true),let up=CGEvent(keyboardEventSource:nil,virtualKey:36,keyDown:false) else {return}
     down.flags=[];up.flags=[]
@@ -502,7 +527,9 @@ func clickUp(){
     let interval=testing ? 0.4 : min(0.5,max(0.25,NSEvent.doubleClickInterval))
     guard let previous=first,current.device==previous.device,current.time-previous.time<=interval,
           current.focus.same(previous.focus),near(previous.point,current.point) else {
-        guard testing || clickMonitor.start(current.focus.pid) else {cancelClicks();return}
+        guard testing || clickMonitor.start(current.focus.pid) else {
+            lastStatus="双击不可用：无法监听焦点变化";cancelClicks();return
+        }
         first=current
         let token=generation
         if !testing {
@@ -748,7 +775,27 @@ if testing {
     precondition(gestureAppName("com.apple.Safari","Safari") == nil)
     var tools=GestureTools()
     tools.update([]);precondition(!tools.deferred)
+    precondition(tools.filterLocation(protect:true,trigger:3,paused:false) == .cgSessionEventTap)
     tools.update(["BetterAndBetter"]);precondition(!tools.takeChange(busy:true))
+    precondition(tools.filterLocation(protect:true,trigger:3,paused:false) == .cgAnnotatedSessionEventTap)
+    precondition(tools.filterLocation(protect:false,trigger:3,paused:false) == nil)
+    precondition(tools.filterLocation(protect:true,trigger:4,paused:false) == nil)
+    precondition(tools.filterLocation(protect:true,trigger:3,paused:true) == nil)
+    for name in ["BetterAndBetter","BetterTouchTool","Mac Mouse Fix"] {
+        var utility=GestureTools()
+        utility.update([name])
+        let enabled=utility.filterLocation(protect:true,trigger:3,paused:false) != nil
+        var middle=MiddleGate()
+        func next(_ type:CGEventType,_ t:Double,_ live:Bool=false)->MiddleGate.Result {
+            middle.take(type,t,enabled,live,0.18,.zero)
+        }
+        // The app must see neither the down nor the up, even if the third-party
+        // utility replays a short click after the HID release.
+        precondition(next(.otherMouseDown,1) == .block && next(.otherMouseUp,1.6,true) == .block)
+        precondition(next(.otherMouseDown,1.66,true) == .block && next(.otherMouseUp,1.78) == .block)
+        precondition(next(.otherMouseDown,2) == .block && next(.otherMouseUp,2.06) == .replay)
+    }
+    print("PASS: middle down/up and delayed replay blocked with gesture utilities, short click restored")
     tools.update(["BetterAndBetter","Mac Mouse Fix"]);tools.update(["Mac Mouse Fix"])
     precondition(tools.takeChange(busy:false) && tools.names==["Mac Mouse Fix"])
     tools.update(["Mac Mouse Fix"]);precondition(!tools.takeChange(busy:false))
@@ -937,9 +984,9 @@ final class MenuController:NSObject,NSApplicationDelegate,NSMenuDelegate {
         item("语音工具与快捷键…",#selector(setupVoice))
         menu.addItem(.separator());item(paused ? "继续使用" : "暂停所有手势",#selector(togglePause))
         item("中键听写时防光标回跳",#selector(toggleProtection),nil,protect)
-        if protect && trigger==3 && running && !paused && !gate.isInstalled {
-            if let other=gestureTools.names.sorted().first {item("检测到 \(other)，已自动改用纯光标纠偏以防手势冲突")}
-            else {item("系统中键过滤不可用，仅尝试光标保护")}
+        if protect && trigger==3 && running && !paused {
+            if !gate.isInstalled {item("系统中键过滤不可用，仅尝试光标保护")}
+            else if let other=gestureTools.names.sorted().first {item("检测到 \(other)，中键长按保护已开启")}
         }
         item("双击发送 Enter",#selector(toggleDouble),nil,doubleEnabled)
         item("访达空白区域听写并复制",#selector(toggleFinder),nil,finderEnabled)
