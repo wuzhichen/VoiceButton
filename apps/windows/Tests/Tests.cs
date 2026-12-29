@@ -273,6 +273,14 @@ internal class Tests:IEffects {
         match.Add(Sig(SignalType.Up,9,0));match.Add(Sig(SignalType.RawUp,11,7));Check("hook before raw",match.Next(12,false).Device==7);
         match.Add(Sig(SignalType.Down,20,0));Check("raw missing -> no identity",match.Next(25,false)==null&&match.Next(51,false).Device==0);
         match.Add(Sig(SignalType.Up,55,0));Check("release does not wait",match.Next(55,true).Device==0);
+        match.Add(Sig(SignalType.RawDown,60,7));match.Add(Sig(SignalType.RawDown,61,8));
+        Check("unrelated raw packet retained on removal",!match.DeviceRemoved(8));
+        match.Add(Sig(SignalType.Down,62,0));
+        Check("remaining identity still pairs",match.Next(62,false).Device==7);
+        match.Add(Sig(SignalType.Down,63,5));
+        Check("removal respects tagged pending edges",!match.DeviceRemoved(8)&&match.DeviceRemoved(5));
+        match.Clear();match.Add(Sig(SignalType.Down,64,0));
+        Check("unidentified edge cancelled on removal",match.DeviceRemoved(8));match.Clear();
         match.Add(Sig(SignalType.RawDown,75,7));match.Add(Sig(SignalType.RawDown,76,8));match.Add(Sig(SignalType.Down,77,0));Check("ambiguous devices",match.Next(77,false).Device==0);
         match.Clear();
         match.Add(new Signal{Type=SignalType.Down,At=100,Device=5,Passthrough=true});
@@ -327,6 +335,9 @@ internal class Tests:IEffects {
             moveWhileSpeaking.Advance(200);
             Check("no gesture probe while speaking",moveWhileSpeaking.g.Speaking&&!moveWhileSpeaking.g.NeedsTarget(200));
             bool started=moveWhileSpeaking.held&&moveWhileSpeaking.pressed==1&&moveWhileSpeaking.g.Speaking;
+            Check("known unrelated removal preserves hold",!moveWhileSpeaking.g.AffectedByRemoval(2)&&
+                moveWhileSpeaking.g.AffectedByRemoval(1)&&moveWhileSpeaking.g.AffectedByRemoval(0));
+            moveWhileSpeaking.g.Detach(2);
             moveWhileSpeaking.p=new Point(60,40);moveWhileSpeaking.g.Move(moveWhileSpeaking.p);
             moveWhileSpeaking.Advance(400);
             bool stillSpeaking=moveWhileSpeaking.held&&moveWhileSpeaking.g.Speaking&&moveWhileSpeaking.released==0;
@@ -334,6 +345,12 @@ internal class Tests:IEffects {
             moveWhileSpeaking.Advance(1000);
             Check("movement after hold starts does not cancel dictation",started&&stillSpeaking&&moveWhileSpeaking.pressed==1&&moveWhileSpeaking.released==1&&!moveWhileSpeaking.held&&moveWhileSpeaking.sink.Downs==0);
         }finally{moveWhileSpeaking.sink.Dispose();}
+        var unknownMouse=new Tests();unknownMouse.Start(new Map());
+        try{
+            unknownMouse.g.Down(0,unknownMouse.p,0,unknownMouse.f.Copy(),10);
+            unknownMouse.Advance(200);unknownMouse.g.Detach(3);
+            Check("unknown held device released on removal",!unknownMouse.held&&unknownMouse.released==1&&!unknownMouse.g.Pending);
+        }finally{unknownMouse.sink.Dispose();}
         {
             int clickWrites=0;var simulated=new Output(new Metrics(),a=>{clickWrites+=a.Length;return (uint)a.Length;});
             using(var ctl=new Controller(null,simulated)){

@@ -31,7 +31,10 @@ internal sealed class Gesture {
     void CancelFirst(){first=null;second=false;}
     void Disarm(){Ticket++;send=null;fx.Invalidate();}
     public void Reset(){Disarm();CancelFirst();press=null;longPress=moved=false;coolUntil=tailUntil=0;bool live=speaking;speaking=false;if(live)fx.End(false);}
-    public void Detach(int dev){if(dev==0||Device==dev||first!=null&&first.Device==dev)Reset();}
+    public bool AffectedByRemoval(int dev){
+        return Pending&&(dev==0||Device==0||Device==dev||(first!=null&&first.Device==dev));
+    }
+    public void Detach(int dev){if(AffectedByRemoval(dev))Reset();}
     public void Down(long t,Point p,int device,Target f,double tolerance,bool passthrough=false){
         if(Active){if(press.Device!=device)Reset();return;}
         Disarm();if(f==null||f.Busy){CancelFirst();return;}

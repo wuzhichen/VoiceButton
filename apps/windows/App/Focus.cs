@@ -194,7 +194,11 @@ internal sealed class Probe:IDisposable {
         if(quit)break;
         if(suspended)continue;
         last=v;
-        if(Interlocked.CompareExchange(ref request,0,0)!=pass)continue;
+        if(Interlocked.CompareExchange(ref request,0,0)!=pass){
+            // The next pass already services requests received during Inspect.
+            // Consume their wakeup so they do not cause a third UIA query.
+            wake.WaitOne(0);continue;
+        }
         wake.WaitOne(PollInterval(unchecked((uint)Environment.TickCount),Access.LastInput(),N.Now,Interlocked.Read(ref activeUntil),v));
     }wake.Dispose();}
     static bool NativeEdit(string c){return c=="Edit"||c.StartsWith("RichEdit",StringComparison.OrdinalIgnoreCase)||c.StartsWith("WindowsForms10.EDIT.",StringComparison.OrdinalIgnoreCase);}

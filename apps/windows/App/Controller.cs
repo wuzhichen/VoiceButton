@@ -109,9 +109,8 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
             if(s.Type==SignalType.Ready){Apply();continue;}
             if(s.Generation!=source.CurrentGeneration)continue;
             if(s.Type==SignalType.Removed){
-                if(s.Device==0||retrying||testing||gesture.Active||matcher.Pending||gesture.Device==s.Device||
-                   (verify!=null&&verify.Device==s.Device))Reset("设备断开，已重置",false);
-                else matcher.Clear();
+                if(retrying||testing||matcher.DeviceRemoved(s.Device)||gesture.AffectedByRemoval(s.Device)||
+                   (verify!=null&&(s.Device==0||verify.Device==s.Device)))Reset("设备断开，已重置",false);
                 continue;
             }
             if(!Online)continue;

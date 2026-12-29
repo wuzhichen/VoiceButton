@@ -16,9 +16,19 @@ internal sealed class Matcher {
     readonly List<Signal> raw=new List<Signal>();readonly Queue<Signal> edges=new Queue<Signal>();
     public bool Pending{get{return edges.Count!=0;}}
     public void Clear(){raw.Clear();edges.Clear();}
+    public bool DeviceRemoved(int device){
+        // Keep an unrelated press and its Raw Input identity together. An
+        // unidentified edge may belong to the removed mouse, so cancel it.
+        raw.RemoveAll(r=>device==0||r.Device==device);
+        foreach(var edge in edges){
+            if((edge.Type==SignalType.Down||edge.Type==SignalType.Up)&&
+               (device==0||edge.Device==0||edge.Device==device))return true;
+        }
+        return false;
+    }
     public void Add(Signal s){if(s.Type==SignalType.RawDown||s.Type==SignalType.RawUp){if(raw.Count<24)raw.Add(s);}else edges.Enqueue(s);}
     public Signal Next(long now,bool release){
-        raw.RemoveAll(r=>now-r.At>110);
+        for(int i=raw.Count-1;i>=0;i--)if(now-raw[i].At>110)raw.RemoveAt(i);
         if(edges.Count==0)return null;var e=edges.Peek();
         // Motion and interruptions follow the press even while that press
         // awaits a Raw Input identity. They must never consume a raw packet.
