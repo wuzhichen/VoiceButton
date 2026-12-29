@@ -6,7 +6,7 @@ const root=new URL('../',import.meta.url);
 const read=name=>JSON.parse(readFileSync(new URL(name,root),'utf8'));
 const suite=read('shared/tests/GestureVectors.json');
 const {motionTolerance}=read('shared/behavior.json').interaction;
-const {holdMs,doubleMs,recheckMs,field,device}=suite.defaults;
+const {holdMs,doubleMs,recheckMs,cooldownMs,field,device}=suite.defaults;
 const start=suite.cases.length;
 const none=[0,0,0], voice=[1,1,0], enter=[0,0,1];
 function add(name,time,events,counts){
@@ -28,6 +28,28 @@ for(let offset=0;offset<recheckMs;offset++){
   interrupt('third-tap',[[t,'D'],[t+30,'U']]);
   interrupt('sleep-wake',[[t,'sleep'],[t,'wake']]);
   interrupt('third-hold',[[t,'D'],[t+300,'U']],voice);
+  interrupt('other-input',[[t,'interrupt']]);
+  for (const state of ['selection','composition']) interrupt(state,[[t,state,true]]);
+}
+// Check both endpoints of the pair, including a transient departure between taps.
+for(let t=56;t<125;t++){
+  const gap=(name,events,counts=none)=>add(name,t,[...clicks.slice(0,2),...events,...clicks.slice(2)],counts);
+  gap('interrupted-gap',[[t,'interrupt']]);
+  gap('move-gap',[[t,'move',motionTolerance+1],[t,'move',-motionTolerance-1]]);
+  gap('small-move-gap',[[t,'move',motionTolerance]],enter);
+}
+for(const startAt of [1,37,100,282,661,997,1024,12345]){
+  for(const delta of [-1,0,1]){
+    const t=startAt+doubleMs+delta;
+    const two=[[startAt,'D'],[startAt+55,'U'],[t,'D']];
+    for(const duration of [55,holdMs-1,holdMs,holdMs+1]){
+      add('offset-'+startAt+'-'+duration,delta,[...two,[t+duration,'U']],
+          duration>=holdMs ? voice : delta<=0 ? enter : none);
+    }
+    const again=startAt+190+cooldownMs+delta;
+    add('cooldown-'+startAt,delta,[...clicks.map(([ms,action])=>[ms+startAt,action]),
+        [again,'D'],[again+55,'U'],[again+125,'D'],[again+190,'U']],delta<0 ? enter : [0,0,2]);
+  }
 }
 for(let t=0;t<holdMs+60;t++){
   for(const dx of [motionTolerance,motionTolerance+1,30]){
