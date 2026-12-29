@@ -65,6 +65,12 @@ internal sealed class Gesture {
     public void Move(Point p){if(press!=null&&!press.Near(p))moved=true;
         if(first!=null&&!first.Near(p))CancelFirst();if(send!=null&&!send.NearPair(p))Disarm();}
     public void NoDouble(){CancelFirst();Disarm();if(press!=null)press.T.OverEditor=false;}
+    public void EditorChanged(Target editor){
+        // Editing disqualifies a tap, but dictation may itself cause edits.
+        // Leave hold timing, key ownership and release untouched.
+        if(press!=null&&press.T.Same(editor)||first!=null&&first.T.Same(editor)||send!=null&&send.T.Same(editor))
+            NoDouble();
+    }
     public void DelayedDown(long t){
         if(press==null||longPress)return;
         holdFrom=Math.Max(holdFrom,t);

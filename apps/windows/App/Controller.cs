@@ -180,6 +180,10 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
                     gesture.Move(s.Point);continue;
                 }
                 if(s.Type==SignalType.Unidentified){gesture.NoDouble();continue;}
+                if(s.Type==SignalType.EditorChanged){
+                    if(verify!=null&&verify.T.Same(s.Target))verify=null;
+                    gesture.EditorChanged(s.Target);continue;
+                }
                 if(s.Type==SignalType.DelayedDown){gesture.DelayedDown(s.At);continue;}
                 if(s.Type==SignalType.Injected){gesture.Injected();continue;}
                 if(s.Type==SignalType.Interfered||s.Type==SignalType.Ime){gesture.Interfere();continue;}

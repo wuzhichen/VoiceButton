@@ -20,6 +20,9 @@ internal sealed partial class Controller {
     readonly System.Windows.Forms.Timer steps=new System.Windows.Forms.Timer{Interval=25};long started;int phase;int voice;int ended;Point center;
     readonly bool auto=Array.IndexOf(Environment.GetCommandLineArgs(),"--auto")>=0;
     int scanDown,scanUp;
+    TextBox sibling;string primaryReport;
+    int valueStep,initialReturns,afterEdit,afterSibling,ownEvents,siblingEvents,clientEvents;
+    N.EventProc valueCounter;IntPtr countHook;
     System.Diagnostics.Process origin;
     uint SimulateKeys(N.INPUT[] events){
         foreach(var input in events){
@@ -29,6 +32,8 @@ internal sealed partial class Controller {
         return (uint)events.Length;
     }
     void Complete(bool ok,string message){
+        if(countHook!=IntPtr.Zero){N.UnhookWinEvent(countHook);countHook=IntPtr.Zero;}
+        if(sibling!=null)sibling.Dispose();
         if(origin!=null){if(!origin.HasExited)origin.CloseMainWindow();origin.Dispose();}
         steps.Stop();last=message;paused=true;Apply();
         if(auto){
@@ -48,11 +53,11 @@ internal sealed partial class Controller {
         if(!target.Editor||!diag.Editor.Focused)return 0;
         var first=new Stroke{Point=new Point(center.X-8,center.Y),T=target,Device=6};
         var second=new Stroke{Point=center,T=target,Device=6,First=first};
-        foreach(var type in new[]{SignalType.Move,SignalType.Ime,SignalType.Interfered,SignalType.Unidentified}){
+        foreach(var type in new[]{SignalType.Move,SignalType.Ime,SignalType.Interfered,SignalType.Unidentified,SignalType.EditorChanged}){
             recentUp=N.Now;lastInput=Access.LastInput();
             Return(second,gesture.Ticket,recentUp);
             if(verify==null||lastInput==0)break;
-            source.Queue.Enqueue(new Signal{Type=type,Generation=source.CurrentGeneration,
+            source.Queue.Enqueue(new Signal{Type=type,Target=target,Generation=source.CurrentGeneration,
                 At=recentUp,Point=new Point(center.X+4,center.Y)});
             Drain();
             if(verify!=null)break;
@@ -60,7 +65,47 @@ internal sealed partial class Controller {
         }
         return canceled;
     }
+    // A real edit notification with no focus change and no OS key injection.
+    // Count metadata from the two fixture HWNDs only, independently of the router.
+    void BeginValueChecks(string report){
+        primaryReport=report;initialReturns=diag.Editor.Returns;
+        sibling=new TextBox{Bounds=new Rectangle(2,2,35,20),TabStop=false};
+        diag.Controls.Add(sibling);
+        IntPtr editor=diag.Editor.Handle,other=sibling.Handle;
+        valueCounter=(hook,evt,hwnd,obj,child,tid,stamp)=>{
+            if(hwnd==editor){ownEvents++;if(obj==-4&&child==0)clientEvents++;}
+            if(hwnd==other&&obj==-4&&child==0)siblingEvents++;
+        };
+        countHook=N.SetWinEventHook(0x800e,0x800e,IntPtr.Zero,valueCounter,(uint)N.Self,0,0);
+        if(countHook==IntPtr.Zero){Complete(false,"offline event counter unavailable");return;}
+        phase=17;started=N.Now;
+    }
+    void ValueChecks(long elapsed){
+        int[] due={600,660,705,785,845,1420,1570,1630,1675,1755,1815,2400,2530,2610,2800,2920,3170};
+        if(elapsed<due[valueStep])return;
+        if(!diag.Editor.Focused||!probe.Current(center,cfg.Key).Editor){Complete(false,"editor not ready at "+valueStep);return;}
+        if((valueStep==2||valueStep==8||valueStep==9)&&(!gesture.Pending||gesture.Active)){
+            Complete(false,"first click missing at "+valueStep);return;
+        }
+        if(valueStep==3&&gesture.Pending){Complete(false,"edit left the first click armed");return;}
+        if((valueStep==14||valueStep==15)&&!gesture.Speaking){Complete(false,"edit interrupted hold");return;}
+        switch(valueStep++){
+            case 0:case 3:case 6:case 9:case 12:LocalEdge(true);break;
+            case 1:case 4:case 7:case 10:case 15:LocalEdge(false);break;
+            case 2:case 13:case 14:diag.Editor.SelectedText="x";break;
+            case 5:afterEdit=diag.Editor.Returns;break;
+            case 8:sibling.SelectedText="x";break;
+            case 11:afterSibling=diag.Editor.Returns;break;
+            case 16:
+                bool ok=clientEvents>=3&&siblingEvents>0&&afterEdit==initialReturns&&afterSibling==afterEdit+1&&
+                    diag.Editor.Returns==afterSibling&&voice==2&&ended==2&&!gesture.Speaking&&!output.Dirty;
+                Complete(ok,primaryReport+" same="+(afterEdit-initialReturns)+" other="+(afterSibling-afterEdit)+
+                    " valueEvents="+ownEvents+"/"+siblingEvents+" client="+clientEvents+" editHold="+(voice-1)+"/"+(ended-1));
+                break;
+        }
+    }
     void Simulate(){if(diag.IsDisposed||exiting){steps.Stop();return;}long elapsed=N.Now-started;
+        if(phase==17){ValueChecks(elapsed);return;}
         if(phase==0){if(elapsed>3500){Complete(false,"focus timeout");return;}if(elapsed<350||!m.HookOk||!probe.Latest.T.Valid||!diag.Editor.Focused)return;
             paused=false;cfg.Double=true;cfg.Hold=180;cfg.Button=3;Apply();source.Enabled=false;
             center=diag.Editor.PointToScreen(new Point(16,16));if(!probe.Current(center,cfg.Key).Editor){last="测试中止：练习框未获得可编辑焦点";Complete(false,last);return;}phase++;started=N.Now;return;}
@@ -90,16 +135,20 @@ internal sealed partial class Controller {
             int panels=N.LocalWindow?0:1;
             int canceled=CheckCanceledReturns();
             bool ok=diag.Editor.Returns==2&&diag.Editor.Lines.Length==3&&diag.Editor.Downs==1&&diag.Editor.Ups==1&&
-                voice==1&&ended==1+panels&&m.Matched==12+2*panels&&scanDown==panels&&scanUp==panels&&!output.Dirty&&canceled==4;
-            Complete(ok,"click="+diag.Editor.Downs+"/"+diag.Editor.Ups+" Enter="+diag.Editor.Returns+
-                " holds="+(voice+scanDown)+"/"+ended+" paired="+m.Matched+" E0 38="+scanDown+"/"+scanUp+" canceled="+canceled+"/4");
+                voice==1&&ended==1+panels&&m.Matched==12+2*panels&&scanDown==panels&&scanUp==panels&&!output.Dirty&&canceled==5;
+            string report="click="+diag.Editor.Downs+"/"+diag.Editor.Ups+" Enter="+diag.Editor.Returns+
+                " holds="+(voice+scanDown)+"/"+ended+" paired="+m.Matched+" E0 38="+scanDown+"/"+scanUp+" canceled="+canceled+"/5";
+            if(ok&&N.LocalWindow)BeginValueChecks(report);else Complete(ok,report);
             return;
         }
-        bool down=phase>=12?phase%2==0:phase%2==1;source.Captured=down?1:0;
+        bool down=phase>=12?phase%2==0:phase%2==1;LocalEdge(down);phase++;
+    }
+    void LocalEdge(bool down){
+        source.Captured=down?1:0;
         var a=new Signal{Type=down?SignalType.Down:SignalType.Up,Point=center,Generation=source.CurrentGeneration,At=N.Now,Target=probe.Current(center,cfg.Key)};
         if(phase==9){if(a.Target.Pid!=origin.Id){Complete(false,"origin changed");return;}a.Target.Shell=true;}
         var b=new Signal{Type=down?SignalType.RawDown:SignalType.RawUp,Generation=source.CurrentGeneration,At=N.Now,Device=6};
-        source.Queue.Enqueue(down?a:b);source.Queue.Enqueue(down?b:a);phase++;Drain();}
+        source.Queue.Enqueue(down?a:b);source.Queue.Enqueue(down?b:a);Drain();}
     bool LocalClick(){if(diag.IsDisposed||!diag.Editor.Focused)return false;SendMessage(diag.Editor.Handle,0x207,(IntPtr)16,IntPtr.Zero);SendMessage(diag.Editor.Handle,0x208,IntPtr.Zero,IntPtr.Zero);return true;}
     bool LocalEnter(){if(diag.IsDisposed||!diag.Editor.Focused)return false;N.PostMessage(diag.Editor.Handle,0x100,(IntPtr)13,(IntPtr)1);N.PostMessage(diag.Editor.Handle,0x101,(IntPtr)13,(IntPtr)unchecked((int)0xc0000001));return true;}
 }
