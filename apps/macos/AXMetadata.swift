@@ -1,0 +1,110 @@
+import Cocoa
+
+// Batch only metadata. In particular, neither AXValue nor AXSelectedText is
+// fetched. Optional attributes may be unsupported, but a timeout is not "no".
+enum AXMetadata {
+    static let markedKey=NSAccessibility.Attribute.textInputMarkedRangeAttribute.rawValue
+    static let selectionKey="AXSelectedTextRange"
+    static let legacyMarkedKey="AXMarkedTextRange"
+    typealias Values=[String:CFTypeRef]
+
+    static func decode(_ keys:[String],_ values:[AnyObject])->Values? {
+        guard values.count==keys.count else{return nil}
+        var result=Values()
+        for (key,value) in zip(keys,values) {
+            if value is NSNull {continue}
+            if CFGetTypeID(value)==AXValueGetTypeID(),AXValueGetType(value as! AXValue) == .axError {
+                var error=AXError.success
+                guard AXValueGetValue(value as! AXValue,.axError,&error),
+                      error == .attributeUnsupported || error == .noValue else{return nil}
+                continue
+            }
+            result[key]=value
+        }
+        return result
+    }
+    static func read(_ node:AXUIElement,_ keys:[String])->Values? {
+        var values:CFArray?
+        let status=AXUIElementCopyMultipleAttributeValues(node,keys as CFArray,[],&values)
+        if status == .success,let array=values as? [AnyObject] {return decode(keys,array)}
+        guard status == .notImplemented || status == .attributeUnsupported else{return nil}
+        // Some providers expose only the individual attribute API.
+        var result=Values()
+        for key in keys {
+            var value:CFTypeRef?
+            let status=AXUIElementCopyAttributeValue(node,key as CFString,&value)
+            if status == .success {result[key]=value}
+            else if status != .attributeUnsupported && status != .noValue {return nil}
+        }
+        return result
+    }
+    static func range(_ value:CFTypeRef?,marked:Bool=false)->CFRange? {
+        guard let value=value,CFGetTypeID(value)==AXValueGetTypeID() else{return nil}
+        var r=CFRange()
+        guard AXValueGetValue(value as! AXValue,.cfRange,&r),r.length>=0 else{return nil}
+        if marked && r.length==0 && (r.location==NSNotFound || r.location == -1) {return r}
+        guard r.location>=0,r.location != NSNotFound,r.length<=Int.max-r.location else{return nil}
+        return r
+    }
+    static func markedLength(_ values:Values)->Int? {
+        let lengths=[markedKey,legacyMarkedKey].compactMap {values[$0]}
+        guard !lengths.isEmpty else{return nil}
+        var length=0
+        for value in lengths {
+            guard let r=range(value,marked:true) else{return nil}
+            length=max(length,r.length)
+        }
+        return length
+    }
+
+    static func check(){
+        func rangeValue(_ start:Int,_ length:Int)->AXValue {
+            var r=CFRange(location:start,length:length)
+            return AXValueCreate(.cfRange,&r)!
+        }
+        func failure(_ error:AXError)->AXValue {
+            var value=error
+            return AXValueCreate(.axError,&value)!
+        }
+        let empty=rangeValue(0,0),busy=rangeValue(3,1),absent=failure(.attributeUnsupported)
+        let keys=[selectionKey,markedKey,legacyMarkedKey]
+        let normal=decode(keys,[empty,empty,absent])!
+        precondition(range(normal[selectionKey])?.length==0 && markedLength(normal)==0)
+        precondition(markedLength(decode(keys,[empty,absent,empty])!)==0)
+        precondition(markedLength(decode(keys,[empty,empty,busy])!)==1)
+        precondition(markedLength(decode(keys,[empty,NSNull(),absent])!)==nil)
+        precondition(decode(keys,[empty,empty,failure(.cannotComplete)])==nil)
+        precondition(decode(keys,[empty,empty])==nil && range(NSNumber(value:0))==nil)
+        precondition(range(rangeValue(-1,0))==nil && range(rangeValue(0,-1))==nil)
+        precondition(range(rangeValue(NSNotFound,0))==nil && range(rangeValue(NSNotFound,0),marked:true)?.length==0)
+        print("PASS: AX batch partial errors, missing/invalid ranges, native and legacy composition states")
+    }
+}
+
+// The observer lives only between a short click and its expiry or dispatch.
+// Compare the observer identity to ignore late notifications from an old pair.
+final class ClickFocusMonitor {
+    private var observer:AXObserver?
+    func stop(){
+        guard let previous=observer else{return}
+        observer=nil
+        CFRunLoopRemoveSource(CFRunLoopGetMain(),AXObserverGetRunLoopSource(previous),.commonModes)
+    }
+    func start(_ pid:pid_t)->Bool {
+        stop()
+        var result:AXObserver?
+        let status=AXObserverCreate(pid,{sender,_,_,context in
+            guard let context=context else{return}
+            let monitor=Unmanaged<ClickFocusMonitor>.fromOpaque(context).takeUnretainedValue()
+            if monitor.observer === sender {cancelClicks()}
+        },&result)
+        guard status == .success,let focus=result else{return false}
+        let app=AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app,0.05)
+        let refcon=Unmanaged.passUnretained(self).toOpaque()
+        guard AXObserverAddNotification(focus,app,kAXFocusedUIElementChangedNotification as CFString,refcon) == .success else{return false}
+        observer=focus
+        CFRunLoopAddSource(CFRunLoopGetMain(),AXObserverGetRunLoopSource(focus),.commonModes)
+        return true
+    }
+}

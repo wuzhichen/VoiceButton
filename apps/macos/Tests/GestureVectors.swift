@@ -2,7 +2,6 @@ import Cocoa
 
 // Compiled only into build/vector-tests. Drive the app's real input, gate and
 // Return handlers with a virtual clock; no event taps, speech or key posting.
-var pendingReturn: (Focus, Int, Double)?
 func runVectors() throws {
     typealias Object = [String: Any]
     let data = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments.last!))
@@ -11,7 +10,7 @@ func runVectors() throws {
     let cases = suite["cases"] as! [Object]
     let delay = (defaults["recheckMs"] as! Double) / 1000
     precondition(threshold * 1000 == defaults["holdMs"] as! Double)
-    precondition(cases.count >= 20 && testing)
+    precondition(cases.count >= 36 && testing)
     for example in cases {
         let id = example["id"] as! String
         let initial = defaults.merging(example["initial"] as? Object ?? [:]) { _, new in new }
@@ -19,13 +18,15 @@ func runVectors() throws {
         let device = initial["device"] as! String
         clock = 0; blockedUntil = 0; paused = false; running = true
         cancelClicks(); clearGate(); testEvents = []; returns = []
-        simFocus = 1; simPoint = .zero; simSelection = 0; simMarked = 0; simBusy = initial["physicalAlt"] as? Bool ?? false
+        simFocus = 1; simPoint = .zero; simBusy = initial["physicalAlt"] as? Bool ?? false
+        simSelection = initial["selection"] as? Bool == true ? 1 : 0
+        simMarked = initial["composing"] as? Bool == true ? 1 : 0
         simEditable = permits("AXTextField", initial["password"] as? Bool == true ? "AXSecureTextField" : "", true, initial["editable"] as! Bool)
         doubleEnabled = initial["doubleEnabled"] as! Bool
         var clicks = 0, released: Double?
         func advance(_ time: Double) {
-            if let (focus, token, up) = pendingReturn, up + delay <= time {
-                clock = up + delay; pendingReturn = nil; emitReturn(focus, token, up)
+            if let request = pendingReturn, request.released + delay <= time {
+                clock = request.released + delay; emitReturn(request.token)
             }
             if owner != nil && !active && began + threshold <= time {
                 clock = began + threshold; start(generation)
@@ -40,11 +41,16 @@ func runVectors() throws {
             switch action {
             case "D", "U":
                 let down = action == "D"
-                let result = mg.take(down ? .otherMouseDown : .otherMouseUp, clock, running && !paused, active, threshold)
+                let result = mg.take(down ? .otherMouseDown : .otherMouseUp, clock, running && !paused, active, threshold, simPoint)
                 if result == .replay { clicks += 1 }
                 input((arg as! String) == device ? 1 : 2, trigger, down)
-            case "focus": simFocus = (arg as! String) == field ? 1 : 2
-            case "move": simPoint.x += CGFloat(arg as! Double)
+            case "focus":
+                cancelClicks()
+                simFocus = (arg as! String) == field ? 1 : 2
+            case "move":
+                simPoint.x += CGFloat(arg as! Double)
+                observeMotion(simPoint)
+                if owner != nil { _ = mg.take(.otherMouseDragged, clock, running && !paused, active, threshold, simPoint) }
             case "detach": removed((arg as! String) == device ? 1 : 2)
             case "pause": resetInput("暂停"); paused = true
             case "sleep": resetInput("休眠或锁屏"); running = false
@@ -58,7 +64,7 @@ func runVectors() throws {
         }
         advance(clock + 1)
         let counts = [testEvents.filter { $0 }.count, testEvents.filter { !$0 }.count, returns.count / 2]
-        precondition(counts == example["counts"] as! [Int] && owner == nil && !active, "\(id): \(counts)")
+        precondition(counts == example["counts"] as! [Int] && owner == nil && !active && pendingReturn == nil, "\(id): \(counts)")
         precondition(returns == Array(repeating: [Int64(36), -36], count: counts[2]).flatMap { $0 }, id)
         if let n = example["nativeClicks"] as? Int { precondition(clicks == n, id) }
         if let t = example["releasedByMs"] as? Double { precondition((released ?? .infinity) <= t, id) }

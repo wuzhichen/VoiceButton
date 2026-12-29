@@ -141,6 +141,9 @@ final class VoiceSettings:NSObject,NSWindowDelegate {
         lastStatus="已保存 · "+savedLabel;delegate.refreshIcon();window.close()
     }
     @objc func cancel(){window.close()}
-    func windowDidResignKey(_ notification:Notification){if recording {stopRecording();feedback.stringValue="窗口已失去焦点，录制取消。"}}
+    func windowDidResignKey(_ notification:Notification){
+        if recording {stopRecording();feedback.stringValue="窗口已失去焦点，录制取消。"}
+        if trying {endTest();feedback.stringValue="窗口已失去焦点，测试键已释放。"}
+    }
     func windowWillClose(_ notification:Notification){stopRecording();endTest();sample.string="";sample.undoManager?.removeAllActions()}
 }
