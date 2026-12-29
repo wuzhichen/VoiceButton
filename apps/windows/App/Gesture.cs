@@ -32,7 +32,7 @@ internal sealed class Gesture {
     void Disarm(){Ticket++;send=null;fx.Invalidate();}
     public void Reset(){Disarm();CancelFirst();press=null;longPress=moved=false;coolUntil=tailUntil=0;bool live=speaking;speaking=false;if(live)fx.End(false);}
     public bool AffectedByRemoval(int dev){
-        return Pending&&(dev==0||Device==0||Device==dev||(first!=null&&first.Device==dev));
+        return Pending&&(dev==0||Device==0||Device==dev||(first!=null&&first.Device==dev)||(otherTap!=null&&otherTap.Device==dev));
     }
     public void Detach(int dev){if(AffectedByRemoval(dev))Reset();}
     public void Down(long t,Point p,int device,Target f,double tolerance,bool passthrough=false){
@@ -40,7 +40,7 @@ internal sealed class Gesture {
         Disarm();if(f==null||f.Busy){CancelFirst();return;}
         press=new Stroke{At=t,Point=p,Device=device,T=f,Limit=tolerance,Marked=Guard&&t<tailUntil,Passthrough=passthrough};
         moved=false;longPress=false;holdFrom=t;
-        second=first!=null && AllowDouble && t>=coolUntil && t>=first.At && t-first.At<=DoubleMs && device>0 && first.Device==device && first.Near(p) && first.T.Same(f) && f.Editor;
+        second=first!=null && !first.Marked && AllowDouble && t>=coolUntil && t>=first.At && t-first.At<=DoubleMs && device>0 && first.Device==device && first.Near(p) && first.T.Same(f) && f.Editor;
         if(!second && first!=null){
             var old=first;CancelFirst();
             if(old.T.SameClick(f)&&old.Near(p)){
@@ -60,7 +60,12 @@ internal sealed class Gesture {
     }
     public void Injected(){
         if(press!=null)NoDouble();
-        else Disarm();
+        else {
+            // Keep a genuine single click, but never combine it with an
+            // untagged raw echo, even one outside the device pairing window.
+            if(first!=null)first.Marked=true;
+            Disarm();
+        }
     }
     public void Interfere(){CancelFirst();Disarm();if(press!=null){moved=true;if(!longPress)press.Marked=true;}}
     public void Tick(long t,Point p,Target f){

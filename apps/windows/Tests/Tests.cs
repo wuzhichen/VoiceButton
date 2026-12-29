@@ -157,6 +157,31 @@ internal sealed partial class MouseSource {
             int starts=0;foreach(var e in source.Queue)if(e.Type==SignalType.Down)starts++;
             check("same-device raw echo of tool injection cannot become tap two",blocked&&starts==1&&source.Captured==0);
         }
+        foreach(int lag in new[]{10,35,60,120,179}){
+            using(var source=new MouseSource(true,true)){
+                source.HookEdge(true,100);source.RawEdge(false,100+lag,9);
+                bool provisional=source.AwaitingRelease;
+                source.RawEdge(true,101+lag);
+                source.FinishPendingRelease();
+                bool live=source.Captured==1&&!source.AwaitingRelease;
+                source.RawEdge(false,600);
+                check("late identity after unrelated up at "+lag,provisional&&live&&source.Captured==0);
+            }
+        }
+        foreach(string first in new[]{"H","R"}){
+            using(var source=new MouseSource(true,true)){
+                source.Feed(first,true,100);source.Feed(first,false,120);
+                bool blocked=source.Feed(first=="R"?"H":"R",true,369);
+                int starts=0;foreach(var e in source.Queue)if(e.Type==SignalType.Down)starts++;
+                check("orphaned second channel cannot arm voice after "+first,blocked&&starts==1&&source.Captured==0);
+            }
+        }
+        using(var source=new MouseSource(true,false)){
+            bool down=!source.HookEdge(true,100);
+            source.RawEdge(true,102);source.RawEdge(false,155);
+            bool up=!source.HookEdge(false,160);
+            check("declined down keeps its matching hook up after raw release",down&&up&&source.Captured==0);
+        }
     }
 }
 // Isolate the production release path from mouse hooks, the desktop and personal settings.
@@ -269,6 +294,10 @@ internal class Tests:IEffects {
             Check("swallow only the missing channel of a completed tap "+raw,
                 !middle.LateDown(raw,521)&&middle.LateDown(!raw,725)&&!middle.LateDown(!raw,726));
         }
+        middle.Begin(800,false,0xfffffff0);middle.End(840,180,true);
+        Check("late native down paired across boot clock rollover",middle.LateDown(true,1700,3));
+        middle.Begin(1800,true,150);middle.End(1820,180,true,true);
+        Check("unrelated later native stamp is not an echo",!middle.LateDown(false,2200,550));
     }
     static void Extra(string dir){
         MouseSource.CheckRoutes(Check);
@@ -288,6 +317,16 @@ internal class Tests:IEffects {
             Check("unknown composition blocks Enter and preserves clicks and dictation",
                 unknownIme.pairs==0&&unknownIme.sink.Downs==2&&unknownIme.pressed==1&&unknownIme.released==1);
         }finally{unknownIme.sink.Dispose();}
+        var duplicate=new Tests();duplicate.Start(new Map());
+        try{
+            duplicate.g.Down(0,duplicate.p,3,duplicate.f.Copy(),10);
+            duplicate.Advance(55);duplicate.g.Up(55,duplicate.p,3,duplicate.f.Copy());
+            duplicate.Advance(80);duplicate.g.Injected();
+            duplicate.Advance(190);duplicate.g.Down(190,duplicate.p,3,duplicate.f.Copy(),10);
+            duplicate.Advance(210);duplicate.g.Up(210,duplicate.p,3,duplicate.f.Copy());
+            duplicate.Advance(800);
+            Check("injection disarms a pending double beyond raw pairing timeout",duplicate.pairs==0&&!duplicate.g.Pending);
+        }finally{duplicate.sink.Dispose();}
         Check("x64 INPUT / RAWINPUT / header / mouse hook layout",N.Size==40&&Marshal.SizeOf(typeof(N.Raw))==48&&N.HeadSize==24&&Marshal.SizeOf(typeof(N.MouseLL))==32);
         using(var popup=new ContextMenuStrip{Font=new Font("Microsoft YaHei UI",9.5f)}){
             var row=new TrayRow("资源管理器空白区域听写并复制","\uE838","",true){Checked=true};

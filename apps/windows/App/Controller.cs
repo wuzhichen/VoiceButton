@@ -184,7 +184,7 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
 #if LOCAL_PIPELINE
                 pt=center;
 #endif
-                if(gesture.Pending&&!matcher.Pending&&!gesture.Speaking){
+                if(gesture.Pending&&!matcher.Pending&&!gesture.Speaking&&!source.AwaitingRelease){
                     if(gesture.NeedsTarget(now)){
                         gesture.Tick(now,pt,probe.Current(pt,CurrentKey));
                         if(gesture.Speaking)RefreshTray();
