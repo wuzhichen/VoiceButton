@@ -26,6 +26,10 @@
       "min": 250,
       "max": 500
     },
+    "doubleEnterComposition": {
+      "active": "block",
+      "unknown": "allowIfOtherwiseEligible"
+    },
     "motionTolerance": 10,
     "enterRecheckMs": 45,
     "cooldownMs": 450,

@@ -51,7 +51,7 @@
     {"id":"G47","name":"selection starts on first up","events":[[0,"D"],[30,"selection",true],[50,"U"],[85,"selection",false],[120,"D"],[170,"U"]],"counts":[0,0,0]},
     {"id":"G48","name":"composition starts on second up","events":[[0,"D"],[50,"U"],[120,"D"],[140,"composition",true],[170,"U"],[190,"composition",false]],"counts":[0,0,0]},
     {"id":"G49","name":"unknown selection","initial":{"unknownSelection":true},"events":[[0,"D"],[50,"U"],[120,"D"],[170,"U"]],"counts":[0,0,0]},
-    {"id":"G50","name":"unknown composition","initial":{"unknownComposition":true},"events":[[0,"D"],[50,"U"],[120,"D"],[170,"U"]],"counts":[0,0,0]},
+    {"id":"G50","name":"unknown composition alone allows one return","initial":{"unknownComposition":true},"events":[[0,"D"],[50,"U"],[120,"D"],[170,"U"]],"counts":[0,0,1]},
     {"id":"G51","name":"outside focused editor","initial":{"overEditor":false},"events":[[0,"D"],[50,"U"],[120,"D"],[170,"U"]],"counts":[0,0,0]},
     {"id":"G52","name":"unknown mouse","events":[[0,"D","?"],[50,"U","?"],[120,"D","?"],[170,"U","?"]],"counts":[0,0,0]},
     {"id":"G53","name":"other input between taps","events":[[0,"D"],[50,"U"],[80,"interrupt"],[120,"D"],[170,"U"]],"counts":[0,0,0]},

@@ -14,5 +14,5 @@
 - 共用：仓库根执行 node tools/icons.mjs --check 和 node tools/check.mjs。icons.mjs 仅维护旧 Windows 图标及对照稿；check.mjs 同时核对 Mac 基准和 Windows 现状。修改图标时同步 Mac SVG、IconArt.swift 与共享参照，不用旧版生成器覆盖新设计。
 - Windows：在 Windows 本机运行 .\apps\windows\build.ps1 -Test -DesktopTest。必要时在离线练习框复测，结果记录到 docs/windows/。运行中已有实例须正常退出，不能强杀用户正在用的程序。
 - macOS：在仓库根运行 bash apps/macos/test.sh 构建 Swift 工程并运行本平台自测及 shared/tests/GestureVectors.json，验证图标、菜单、权限、鼠标事件及输入法。实际网络和硬件条件不满足时明确标注未测。
-- 不自研语音识别；不读取外部输入正文，不保存转写。长按结束不补点击、不发 Enter；焦点、设备、权限、组字、密码、选区等条件不明确时不发 Enter。测试只用本地离线控件，不在聊天、邮件、终端或真实表单试发送。
+- 不自研语音识别；不读取外部输入正文，不保存转写。长按结束不补点击、不发 Enter。双击时，明确正在组字，或焦点、设备、权限、密码、选区等条件不明确时不发 Enter。仅组字状态未知且其他检查全部通过时，允许双击发送一次 Enter。测试只用本地离线控件，不在聊天、邮件、终端或真实表单试发送。
 - 汇报时给出实际 commit、测试输出、成品相对路径和待验证项。只完成一端时不能声称双端已经一致。

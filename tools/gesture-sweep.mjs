@@ -64,6 +64,13 @@ for(let t=1;t<doubleMs;t++){
 for(let t=100;t<=doubleMs+150;t++){
   add('double',t,[[0,'D'],[55,'U'],[t,'D'],[t+55,'U']],t<=doubleMs ? enter : none);
 }
+// Missing composition information alone must not change any other decision.
+// A positive composition signal always wins, including at the final recheck.
+for(const original of suite.cases.slice()){
+  if(original.initial?.unknownComposition)continue;
+  suite.cases.push({...original,id:'unknown-'+original.id,
+    initial:{...original.initial,unknownComposition:true}});
+}
 mkdirSync(new URL('build/',root),{recursive:true});
 writeFileSync(new URL('build/GestureSweep.json',root),JSON.stringify(suite)+'\n');
 console.log('build/GestureSweep.json: %d baseline + %d generated = %d cases',
