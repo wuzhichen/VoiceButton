@@ -13,14 +13,15 @@ private final class FixturePanel: NSPanel {
 }
 
 private enum Disturbance: String, CaseIterable {
-    case focus, edit, composition, unrelated
+    case focus, edit, composition, unrelated, editUnknown, compositionUnknown
+    var useSingleLine: Bool { self == .editUnknown || self == .compositionUnknown }
 }
 
 func runFixture() {
     precondition(testing && Bundle.main.bundleIdentifier == fixtureID)
     let disturbance = Disturbance(rawValue: CommandLine.arguments.last!)!
     let application = NSApplication.shared
-    let panel = FixturePanel(contentRect: NSRect(x: 0, y: 0, width: 220, height: 192),
+    let panel = FixturePanel(contentRect: NSRect(x: 0, y: 0, width: 220, height: 228),
                              styleMask: [.nonactivatingPanel, .titled], backing: .buffered, defer: false)
     panel.alphaValue = 0
     panel.ignoresMouseEvents = true
@@ -34,6 +35,12 @@ func runFixture() {
     let plain = field(0), selected = field(1), marked = field(2), readOnly = field(3)
     let secure = NSSecureTextField(frame: NSRect(x: 0, y: 154, width: 220, height: 30))
     panel.contentView?.addSubview(secure)
+    let singleLine = NSTextField(frame: NSRect(x: 0, y: 190, width: 220, height: 30))
+    panel.contentView?.addSubview(singleLine)
+    // The AXTextField observed by the other process is the cell. Posting to
+    // the enclosing view would never exercise that editor's notifications.
+    guard let cell = singleLine.cell else { preconditionFailure("No text field cell") }
+    let source: Any = disturbance.useSingleLine ? cell : plain
     selected.setSelectedRange(NSRange(location: 1, length: 1))
     readOnly.isEditable = false
     panel.orderFront(nil)
@@ -44,8 +51,8 @@ func runFixture() {
         precondition(!panel.isKeyWindow && !panel.isMainWindow && !panel.canBecomeKey)
         switch disturbance {
         case .focus: NSAccessibility.post(element: plain, notification: .focusedUIElementChanged)
-        case .edit: NSAccessibility.post(element: plain, notification: .valueChanged)
-        case .composition: NSAccessibility.post(element: plain, notification: .NSAccessibilityTextInputMarkingSessionBegan)
+        case .edit, .editUnknown: NSAccessibility.post(element: source, notification: .valueChanged)
+        case .composition, .compositionUnknown: NSAccessibility.post(element: source, notification: .NSAccessibilityTextInputMarkingSessionBegan)
         case .unrelated:
             NSAccessibility.post(element: selected, notification: .valueChanged)
             plain.setSelectedRange(plain.selectedRange())
@@ -63,9 +70,10 @@ func runFixture() {
 // production AX checks against this process's isolated AppKit fixture. Only
 // the device, clock and focus identity are simulated. --check never posts keys.
 private func checkDouble(_ element: AXUIElement, _ pid: pid_t, allow: Bool) -> Bool {
-    precondition(testing && NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == fixtureID)
+    precondition(testing)
     var owner: pid_t = 0
-    precondition(AXUIElementGetPid(element, &owner) == .success && owner == pid)
+    guard NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == fixtureID,
+          AXUIElementGetPid(element, &owner) == .success, owner == pid else { return false }
     offlineEditor = element
     defer { offlineEditor = nil; cancelClicks() }
     cancelClicks()
@@ -76,12 +84,12 @@ private func checkDouble(_ element: AXUIElement, _ pid: pid_t, allow: Bool) -> B
         input(1, 3, true)
         clock += 0.05
         input(1, 3, false)
-        clock += 0.07
+        clock += 0.146
     }
-    guard tapTiming.gap == 0.12 else { return false }
+    guard tapTiming.gap == 0.196 else { return false }
     if !allow {
         return pendingReturn == nil && first == nil && returns.isEmpty &&
-            tapTiming.describe(lastStatus, limit: doubleInterval).contains("间隔 120 ms")
+            tapTiming.describe(lastStatus, limit: doubleInterval).contains("间隔 196 ms")
     }
     guard let request = pendingReturn, request.first.caret === request.click.caret else { return false }
     emitReturn(request.token)
@@ -89,7 +97,7 @@ private func checkDouble(_ element: AXUIElement, _ pid: pid_t, allow: Bool) -> B
     return pendingReturn == nil && returns == [36, -36]
 }
 
-private func checkFixture(_ pid: pid_t, _ plain: inout AXUIElement?) -> Set<String> {
+private func checkFixture(_ pid: pid_t, _ trial: Disturbance, _ watched: inout AXUIElement?) -> Set<String> {
     let app = AXUIElementCreateApplication(pid)
     var results = Set<String>()
     var areas = [AXUIElement]()
@@ -103,21 +111,29 @@ private func checkFixture(_ pid: pid_t, _ plain: inout AXUIElement?) -> Set<Stri
             if checkDouble(element, pid, allow: false) { results.insert("secure") }
             return
         }
+        if attr(element, "AXRole") as? String == "AXTextField" {
+            guard let values = AXMetadata.inputRanges(element),
+                  AXMetadata.composition(values) == .unavailable,
+                  AXMetadata.selection(values)?.length == 0, editable(element),
+                  checkDouble(element, pid, allow: true) else { return }
+            if trial.useSingleLine { watched = element }
+            results.insert("unknown-composition")
+            return
+        }
         if attr(element, "AXRole") as? String == "AXTextArea" {
             areas.append(element)
-            guard let pos = readPosition(element),
-                  let values = AXMetadata.read(element, [AXMetadata.markedKey, AXMetadata.legacyMarkedKey]),
-                  let marked = AXMetadata.markedLength(values) else { return }
-            let allowed = editable(element) && permitsReturn(pos.length, marked)
+            guard let pos = readPosition(element), let values = AXMetadata.inputRanges(element) else { return }
+            let composition = AXMetadata.composition(values)
+            let allowed = editable(element) && pos.length == 0 && composition == .clear
             guard checkDouble(element, pid, allow: allowed) else { return }
             if !editable(element) { results.insert("read-only") }
             else if allowed && pos.count == 2 && pos.offset == 1 {
                 let different = ClickCaret()
                 guard different.accepts(0), editorBlockReason(element, caret: different) == "未发送：光标位置已变化" else { return }
-                plain = element
+                if !trial.useSingleLine { watched = element }
                 results.insert("caret")
             }
-            else if !allowed && marked == 1 { results.insert("composition") }
+            else if !allowed && composition == .active { results.insert("composition") }
             else if !allowed && pos.length == 1 { results.insert("selection") }
             return
         }
@@ -146,7 +162,7 @@ func runOfflineLab() throws {
         previous = running
     }
     defer { observer.invalidate(); cancelClicks() }
-    let required: Set<String> = ["caret", "selection", "composition", "read-only", "secure", "same-editor", "window-only"]
+    let required: Set<String> = ["caret", "unknown-composition", "selection", "composition", "read-only", "secure", "same-editor", "window-only"]
     for trial in Disturbance.allCases {
         let config = NSWorkspace.OpenConfiguration()
         config.activates = false
@@ -157,7 +173,7 @@ func runOfflineLab() throws {
         NSWorkspace.shared.openApplication(at: url, configuration: config) { child = $0; error = $1 }
         let deadline = nowForLab() + 5
         var fields = Set<String>(), watching = false, verified = false
-        var plain: AXUIElement?, started = 0.0
+        var watched: AXUIElement?, started = 0.0
         while nowForLab() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
             if let error = error { throw error }
@@ -168,8 +184,8 @@ func runOfflineLab() throws {
                 continue
             }
             guard host.isFinishedLaunching, host.activationPolicy == .accessory else { continue }
-            if fields != required { fields = checkFixture(pid, &plain) }
-            if fields == required && !watching, let editor = plain {
+            if fields != required { fields = checkFixture(pid, trial, &watched) }
+            if fields == required && !watching, let editor = watched {
                 let target = Focus(pid: pid, node: editor)
                 precondition(!clickMonitor.start(Focus(pid: getpid(), node: editor)))
                 watching = clickMonitor.start(target)
@@ -182,7 +198,8 @@ func runOfflineLab() throws {
                 switch trial {
                 case .unrelated: verified = pendingReturn != nil && lastStatus.isEmpty
                 case .focus: verified = pendingReturn == nil && lastStatus.contains("焦点已变化")
-                case .edit, .composition: verified = pendingReturn == nil && lastStatus.contains("输入内容或组字")
+                case .edit, .composition, .editUnknown, .compositionUnknown:
+                    verified = pendingReturn == nil && lastStatus.contains("输入内容或组字")
                 }
                 cancelClicks()
             }
@@ -190,10 +207,10 @@ func runOfflineLab() throws {
         guard let host = child, host.isTerminated, added.contains(host.processIdentifier),
               removed.contains(host.processIdentifier), watching, verified, pendingReturn == nil,
               fields == required else {
-            print("FAIL: fixture \(trial), fields=\(fields.sorted()), observing=\(watching), cancelled=\(pendingReturn == nil), added=\(added.count), removed=\(removed.count)")
+            print("FAIL: fixture \(trial), fields=\(fields.sorted()), observing=\(watching), verified=\(verified), added=\(added.count), removed=\(removed.count)")
             exit(1)
         }
-        print("PASS: offline accessory \(trial), non-key panel, one simulated Return at AX caret, selection/composition/read-only/secure/window-only blocked, same-editor hits, observer verified")
+        print("PASS: offline accessory \(trial), non-key panel, 196 ms pair at clear and unknown composition each returns once, selection/active composition/read-only/secure/window-only blocked, same-editor hits, observer verified")
     }
 }
 
