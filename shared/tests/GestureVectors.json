@@ -21,6 +21,22 @@
     {"id":"G17","name":"raw plus hook duplicate","events":[[0,"D"],[2,"otherSource","D"],[600,"U"],[602,"otherSource","U"]],"counts":[1,1,0],"nativeClicks":0},
     {"id":"G18","name":"own replay ignored","events":[[0,"injected","D"],[300,"injected","U"]],"counts":[0,0,0]},
     {"id":"G19","name":"double disabled","initial":{"doubleEnabled":false},"events":[[0,"D"],[50,"U"],[150,"D"],[200,"U"]],"counts":[0,0,0]},
-    {"id":"G20","name":"modifier held","initial":{"physicalAlt":true},"events":[[0,"D"],[900,"U"]],"counts":[0,0,0]}
+    {"id":"G20","name":"modifier held","initial":{"physicalAlt":true},"events":[[0,"D"],[900,"U"]],"counts":[0,0,0]},
+    {"id":"G21","name":"drag before hold","events":[[0,"D"],[60,"move",18],[380,"U"]],"counts":[0,0,0]},
+    {"id":"G22","name":"drag out and back before hold","events":[[0,"D"],[45,"move",30],[100,"move",-30],[400,"U"]],"counts":[0,0,0]},
+    {"id":"G23","name":"moving after speech starts","events":[[0,"D"],[200,"move",30],[400,"U"]],"counts":[1,1,0],"nativeClicks":0,"releasedByMs":400,"notReleasedBeforeMs":400},
+    {"id":"G24","name":"motion at tolerance","events":[[0,"D"],[90,"move",10],[300,"U"]],"counts":[1,1,0],"nativeClicks":0},
+    {"id":"G25","name":"trigger detached during return check","events":[[0,"D"],[55,"U"],[125,"D"],[190,"U"],[210,"detach","A"]],"counts":[0,0,0]},
+    {"id":"G26","name":"unrelated device detached during return check","events":[[0,"D"],[55,"U"],[125,"D"],[190,"U"],[210,"detach","B"]],"counts":[0,0,1]},
+    {"id":"G27","name":"pointer left during return check","events":[[0,"D"],[55,"U"],[125,"D"],[190,"U"],[210,"move",50]],"counts":[0,0,0]},
+    {"id":"G28","name":"small motion during return check","events":[[0,"D"],[55,"U"],[125,"D"],[190,"U"],[210,"move",5]],"counts":[0,0,1]},
+    {"id":"G29","name":"focus left and returned before dispatch","events":[[0,"D"],[55,"U"],[125,"D"],[190,"U"],[201,"focus","editor-B"],[220,"focus","editor-A"]],"counts":[0,0,0]},
+    {"id":"G30","name":"pause during return check","events":[[0,"D"],[55,"U"],[125,"D"],[190,"U"],[234,"pause"]],"counts":[0,0,0]},
+    {"id":"G31","name":"sleep and wake during return check","events":[[0,"D"],[55,"U"],[125,"D"],[190,"U"],[201,"sleep"],[210,"wake"]],"counts":[0,0,0]},
+    {"id":"G32","name":"one millisecond before hold","events":[[0,"D"],[179,"U"]],"counts":[0,0,0],"nativeClicks":1},
+    {"id":"G33","name":"exact hold boundary","events":[[0,"D"],[180,"U"]],"counts":[1,1,0],"nativeClicks":0},
+    {"id":"G34","name":"selection prevents return","events":[[0,"D"],[55,"U"],[125,"D"],[190,"U"]],"counts":[0,0,0],"initial":{"selection":true}},
+    {"id":"G35","name":"composition prevents return","events":[[0,"D"],[55,"U"],[125,"D"],[190,"U"]],"counts":[0,0,0],"initial":{"composing":true}},
+    {"id":"G36","name":"new press cancels pending return","events":[[0,"D"],[55,"U"],[125,"D"],[190,"U"],[215,"D"],[470,"U"]],"counts":[1,1,0]}
   ]
 }
