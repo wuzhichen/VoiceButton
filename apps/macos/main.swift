@@ -21,10 +21,31 @@ var doubleEnabled=testing || prefs.bool(forKey:"double")
 var finderEnabled=testing || prefs.bool(forKey:"finder")
 var paused=false, running=testing, lastStatus="等待操作"
 func resetInput(_ reason:String){
-    voiceSettings?.endTest();voiceSettings?.stopRecording();stop(reason);cancelClicks();clearPanel();forgetPosition();clearGate();generation += 1;blockedUntil=now()+0.3
+    voiceSettings?.endTest();voiceSettings?.stopRecording();stop(reason);cancelClicks();clearPanel();forgetPosition();clearGate();generation += 1;blockedUntil=max(blockedUntil,now()+0.3)
 }
 var clock = 0.0
 func now() -> Double { testing ? clock : ProcessInfo.processInfo.systemUptime }
+// HID timestamps are mach_absolute_time ticks. Quartz timestamps are nanoseconds.
+// Compare physical edges, not the delivery times of callbacks on the UI thread.
+enum GestureTime {
+    static let maxLag = 0.15
+    private static let tickSeconds:Double = {
+        var info=mach_timebase_info_data_t()
+        guard mach_timebase_info(&info)==KERN_SUCCESS,info.denom != 0 else{return .nan}
+        return Double(info.numer)/Double(info.denom)/1e9
+    }()
+    static func hid(_ ticks:UInt64)->Double? {
+        ticks==0 ? nil : Double(ticks)*tickSeconds
+    }
+    static func elapsed(_ start:Double,_ end:Double)->Double {
+        // Remove floating-point subtraction noise at inclusive/exclusive limits.
+        ((end-start)*1e9).rounded()/1e9
+    }
+    static func fresh(_ stamp:Double?,at received:Double)->Double? {
+        guard let stamp=stamp,stamp>=0,(0...maxLag).contains(elapsed(stamp,received)) else{return nil}
+        return stamp
+    }
+}
 var owner: UInt32?
 var generation = 0, began = 0.0, active = false, before = 0
 var testEvents = [Bool]()
@@ -57,12 +78,20 @@ struct Focus {
         return CFEqual(lhs,rhs)
     }
 }
-struct Click {let focus:Focus;let point:CGPoint;let device:UInt32;let time:Double}
-struct PendingReturn {let click:Click;let token:Int;let released:Double}
+// Identity ties asynchronous checks to just this press, including after mouse-up.
+final class Click {
+    let focus:Focus,point:CGPoint,device:UInt32,time:Double
+    var ended:Double?
+    init(focus:Focus,point:CGPoint,device:UInt32,time:Double){
+        self.focus=focus;self.point=point;self.device=device;self.time=time
+    }
+}
+struct PendingReturn {let first:Click;let click:Click;let token:Int;let released:Double}
 var first:Click?,press:Click?,blockedUntil=0.0
 var pendingReturn:PendingReturn?
 let clickMonitor=ClickFocusMonitor()
 var simFocus:pid_t=1,simPoint=CGPoint.zero,simEditable=true,simBusy=false,simSelection=0,simMarked=0,returns:[Int64]=[]
+var simOverEditor=true,simInterruptedAt = -Double.infinity
 let excludedBundles:Set<String>=[
     "com.apple.Terminal","com.googlecode.iterm2","com.mitchellh.ghostty","dev.warp.Warp-Stable",
     "net.kovidgoyal.kitty","org.alacritty","com.github.wez.wezterm","co.zeit.hyper","org.tabby",
@@ -121,7 +150,9 @@ func editable(_ el:AXUIElement)->Bool {
     if role=="AXWebArea" || role=="AXGroup" {
         guard let ancestor=asNode(values["AXEditableAncestor"]),CFEqual(ancestor,el) else{return false}
     }
-    return writable(el,"AXValue") || writable(el,"AXSelectedText")
+    // Some read-only web fields expose a settable selection. Require explicit
+    // write access before using that fallback. Never fetch either text value.
+    return writable(el,"AXValue") || (values["AXReadOnly"] as? Bool == false && writable(el,"AXSelectedText"))
 }
 // Mouse gating operates on Quartz button 2. IOHID usage 3 still drives voice.
 var protect = testing || prefs.bool(forKey:"guardCaret")
@@ -141,11 +172,12 @@ struct MiddleGate {
             return .pass
         }
         guard let since=downAt else {return enabled && voice ? .block : .pass}
-        if type == .otherMouseDragged,!discard,!voice,t-since<limit,let start=origin,let cur=point,!near(start,cur) {
+        let duration=GestureTime.elapsed(since,t)
+        if type == .otherMouseDragged,!discard,!voice,duration<limit,let start=origin,let cur=point,!near(start,cur) {
             downAt=nil;origin=nil;discard=false;passed=true
             return .passthrough
         }
-        discard=discard || voice || t-since>=limit
+        discard=discard || voice || duration>=limit
         if type == .otherMouseUp {
             defer {downAt=nil;origin=nil;discard=false}
             return discard || t<since ? .block : .replay
@@ -358,22 +390,31 @@ func cancelDraggedPress(_ token:Int){
     dragCancelled=true;stopMotionWatch();cancelClicks()
 }
 // A gesture utility can own the middle button. Observe its motion only for
-// the duration of a candidate press/recheck, without filtering or replaying it.
-var globalMotion:Any?,localMotion:Any?
+// the duration of a press, an unexpired first tap or the delayed recheck.
+var globalMotion:Any?,localMotion:Any?,motionWatchID=0
 func stopMotionWatch(){
+    motionWatchID += 1
     if let monitor=globalMotion {NSEvent.removeMonitor(monitor);globalMotion=nil}
     if let monitor=localMotion {NSEvent.removeMonitor(monitor);localMotion=nil}
 }
 func observeMotion(_ point:CGPoint){
     if owner != nil && !active && !near(downPoint,point) {cancelDraggedPress(generation)}
-    if let request=pendingReturn,!near(request.click.point,point) {cancelClicks()}
+    if let first=first,!near(first.point,point) {cancelClicks()}
+    if let request=pendingReturn,!near(request.first.point,point) || !near(request.click.point,point) {cancelClicks()}
 }
-func watchMotion(_ token:Int){
-    guard !testing else{return}
-    stopMotionWatch()
-    let mask:NSEvent.EventTypeMask=[.otherMouseDragged,.mouseMoved]
+func watchMotion(){
+    // Keep the same monitors while a short press becomes a first tap or a
+    // pending Return. Reinstalling at each edge loses motion during AX queries.
+    guard !testing,globalMotion==nil,localMotion==nil else{return}
+    let token=motionWatchID
+    let mask:NSEvent.EventTypeMask=[.otherMouseDown,.otherMouseDragged,.mouseMoved]
     func observe(_ event:NSEvent){
-        guard generation==token,event.type == .mouseMoved || event.buttonNumber==Int(trigger)-1 else{return}
+        guard token==motionWatchID else{return}
+        if event.type == .otherMouseDown {
+            if event.buttonNumber != Int(trigger)-1 {cancelClicks()}
+            return
+        }
+        guard event.type == .mouseMoved || event.buttonNumber==Int(trigger)-1 else{return}
         observeMotion(event.cgEvent?.unflippedLocation ?? pointer())
     }
     globalMotion=NSEvent.addGlobalMonitorForEvents(matching:mask,handler:observe)
@@ -462,13 +503,39 @@ func cancelClicks(){
     press=nil;first=nil;pendingReturn=nil;clickMonitor.stop()
     if owner==nil {stopMotionWatch()}
 }
-func clickDown(_ device:UInt32){
+var doubleInterval:Double {testing ? 0.4 : min(0.5,max(0.25,NSEvent.doubleClickInterval))}
+// Query only elapsed times. No key codes, characters or clipboard contents.
+// The middle-button replay is intentionally absent from this list.
+func interveningInput(since time:Double)->Bool {
+    if testing {return simInterruptedAt>=time}
+    let elapsed=now()-time
+    let events:[CGEventType]=[.keyDown,.flagsChanged,.leftMouseDown,.leftMouseUp,.rightMouseDown,
+                              .rightMouseUp,.leftMouseDragged,.rightMouseDragged,.scrollWheel]
+    return events.contains { CGEventSource.secondsSinceLastEventType(.combinedSessionState,eventType:$0)<=elapsed }
+}
+func clickDown(_ device:UInt32,_ time:Double?){
     if pendingReturn != nil {cancelClicks()}
     press=nil
-    guard doubleEnabled,began>=blockedUntil else {cancelClicks();return}
+    guard doubleEnabled,let time=time,GestureTime.elapsed(blockedUntil,time)>=0,
+          !interveningInput(since:time) else {cancelClicks();return}
     guard device != 0 else {lastStatus="双击不可用：无法确认鼠标";cancelClicks();return}
+    guard testing || (globalMotion != nil && localMotion != nil) else {
+        lastStatus="双击不可用：无法监听鼠标移动";cancelClicks();return
+    }
     guard let focus=currentFocus() else {lastStatus="双击不可用：无法确认输入焦点";cancelClicks();return}
-    press=Click(focus:focus,point:downPoint,device:device,time:began)
+    if let previous=first {
+        guard let end=previous.ended,time>=end else {cancelClicks();return}
+        if previous.device != device || !previous.focus.same(focus) || !near(previous.point,downPoint) ||
+            GestureTime.elapsed(previous.time,time)>doubleInterval || interveningInput(since:previous.time) {
+            cancelClicks()
+        }
+    }
+    guard first != nil || testing || clickMonitor.start(focus.pid) else {
+        lastStatus="双击不可用：无法监听焦点变化";cancelClicks();return
+    }
+    let click=Click(focus:focus,point:downPoint,device:device,time:time)
+    press=click
+    checkEdge(click,at:downPoint,time:time)
 }
 func editorBlockReason(_ el:AXUIElement)->String? {
     guard editable(el) else{return "未发送：无法确认可编辑文本框"}
@@ -480,17 +547,41 @@ func editorBlockReason(_ el:AXUIElement)->String? {
     guard let selection=selected else{return "未发送：无法确认单一插入点"}
     return permitsReturn(selection,marked) ? nil : "未发送：无法确认输入法组字状态"
 }
-func returnBlockReason(_ target:Focus)->String? {
-    if testing {return simEditable && permitsReturn(simSelection,simMarked) ? nil : "未发送"}
+func returnBlockReason(_ target:Focus,at point:CGPoint)->String? {
+    if testing {return simOverEditor && simEditable && permitsReturn(simSelection,simMarked) ? nil : "未发送"}
     guard let el=target.node,target.same(focusedElement(target.pid)) else{return "未发送：输入焦点已变化"}
+    guard AXMetadata.hitsEditor(el,at:point) else{return "未发送：鼠标不在当前输入框内"}
     return editorBlockReason(el)
 }
-func returnStillValid(_ request:PendingReturn)->Bool {
-    running && !paused && doubleEnabled && generation==request.token && pendingReturn?.token==request.token &&
-        owner==nil && !active && capture==nil && !busy() && request.click.device != 0 &&
-        near(request.click.point,pointer()) && now()>=request.released && now()-request.released<0.5
+func rejectEdge(_ click:Click,_ reason:String){
+    guard press === click || first === click || pendingReturn?.first === click || pendingReturn?.click === click else{return}
+    lastStatus=reason
+    cancelClicks()
 }
-func completeReturn(_ request:PendingReturn,_ reason:String?){
+func checkedEditor(_ click:Click,at point:CGPoint,since time:Double)->String? {
+    let expired="未发送：输入状态已过期"
+    guard GestureTime.fresh(time,at:now()) != nil else{return expired}
+    if let reason=returnBlockReason(click.focus,at:point) {return reason}
+    return GestureTime.fresh(time,at:now()) == nil ? expired : nil
+}
+// Resolve every edge and the final check on one serial queue. A failed edge
+// reaches the main queue before completion, even if mouse-up has already run.
+func checkEdge(_ click:Click,at point:CGPoint,time:Double){
+    if testing {if let reason=checkedEditor(click,at:point,since:time) {rejectEdge(click,reason)};return}
+    returnQueue.async {
+        if let reason=checkedEditor(click,at:point,since:time) {
+            DispatchQueue.main.async {rejectEdge(click,reason)}
+        }
+    }
+}
+func returnStillValid(_ request:PendingReturn)->Bool {
+    let point=pointer()
+    return running && !paused && doubleEnabled && generation==request.token && pendingReturn?.token==request.token &&
+        owner==nil && !active && capture==nil && !busy() && request.click.device != 0 &&
+        near(request.first.point,point) && near(request.click.point,point) && !interveningInput(since:request.first.time) &&
+        now()>=request.released && now()-request.released<0.5
+}
+func completeReturn(_ request:PendingReturn,_ reason:String?,checkedAt:Double){
     guard pendingReturn?.token==request.token else{return}
     defer {cancelClicks()}
     guard returnStillValid(request) else{return}
@@ -504,7 +595,7 @@ func completeReturn(_ request:PendingReturn,_ reason:String?){
     }
     guard let down=CGEvent(keyboardEventSource:nil,virtualKey:36,keyDown:true),let up=CGEvent(keyboardEventSource:nil,virtualKey:36,keyDown:false) else {return}
     down.flags=[];up.flags=[]
-    guard focus.same(currentFocus()),returnStillValid(request) else {return}
+    guard focus.same(currentFocus()),returnStillValid(request),GestureTime.fresh(checkedAt,at:now()) != nil else {return}
     if testing {
         for e in [down,up]{precondition(e.getIntegerValueField(.keyboardEventKeycode)==36 && e.flags.isEmpty);returns.append(e.type == .keyDown ? 36 : -36)}
     } else {down.postToPid(focus.pid);up.postToPid(focus.pid);lastStatus="已发送一次 Enter"}
@@ -513,41 +604,44 @@ let returnQueue=DispatchQueue(label:"VoiceButton.Return",qos:.userInitiated)
 func emitReturn(_ token:Int){
     guard let request=pendingReturn,request.token==token else{return}
     guard returnStillValid(request) else {cancelClicks();return}
-    if testing {completeReturn(request,returnBlockReason(request.click.focus));return}
+    let point=pointer(),at=now()
+    if testing {completeReturn(request,checkedEditor(request.click,at:point,since:at),checkedAt:at);return}
     guard frontPID()==request.click.focus.pid else {cancelClicks();return}
     returnQueue.async {
-        let blocked=returnBlockReason(request.click.focus)
-        DispatchQueue.main.async {completeReturn(request,blocked)}
+        let blocked=checkedEditor(request.click,at:point,since:at)
+        DispatchQueue.main.async {completeReturn(request,blocked,checkedAt:at)}
     }
 }
-func clickUp(){
-    let released=now()
-    guard let current=press, released-current.time<threshold, !busy(),near(current.point,pointer()),current.focus.same(currentFocus()) else {cancelClicks();return}
+func clickUp(_ time:Double?){
+    let point=pointer()
+    guard let current=press,let released=time,released>=current.time,
+          GestureTime.elapsed(current.time,released)<threshold,!busy(),near(current.point,point),
+          !interveningInput(since:first?.time ?? current.time),current.focus.same(currentFocus()) else {cancelClicks();return}
+    checkEdge(current,at:point,time:released)
+    guard press === current else{return}
+    current.ended=released
     press=nil
-    let interval=testing ? 0.4 : min(0.5,max(0.25,NSEvent.doubleClickInterval))
-    guard let previous=first,current.device==previous.device,current.time-previous.time<=interval,
-          current.focus.same(previous.focus),near(previous.point,current.point) else {
-        guard testing || clickMonitor.start(current.focus.pid) else {
-            lastStatus="双击不可用：无法监听焦点变化";cancelClicks();return
-        }
+    guard let previous=first else {
         first=current
         let token=generation
         if !testing {
-            DispatchQueue.main.asyncAfter(deadline:.now()+interval){
+            // A queued second down may have occurred on time. Its HID timestamp
+            // still has to meet the original system interval in clickDown.
+            DispatchQueue.main.asyncAfter(deadline:.now()+doubleInterval+GestureTime.maxLag){
                 if token==generation && first != nil {cancelClicks()}
             }
         }
         return
     }
+    guard near(previous.point,point) else{cancelClicks();return}
     first=nil;blockedUntil=released+0.45
     let ticket=generation
-    pendingReturn=PendingReturn(click:current,token:ticket,released:released)
+    pendingReturn=PendingReturn(first:previous,click:current,token:ticket,released:released)
     if testing {
         #if !VECTOR_TESTS
         emitReturn(ticket)
         #endif
     } else {
-        watchMotion(ticket)
         DispatchQueue.main.asyncAfter(deadline:.now()+0.045){emitReturn(ticket)}
     }
 }
@@ -695,7 +789,7 @@ func stop(_ reason:String) {
     guard owner != nil else {return}
     if active && !sendVoiceKey(false) {return}
     if !testing {gate.endPress()}
-    stopMotionWatch()
+    if press==nil {stopMotionWatch()}
     let usedKey=nextVoiceKey?.label ?? "语音键";nextVoiceKey=nil
     owner=nil; generation += 1
     defer {
@@ -720,27 +814,30 @@ func stop(_ reason:String) {
         if protect && trigger==3 && gate.sawMiddle {lastStatus="已隔离长按中键点击"}
     }
 }
-func input(_ device:UInt32,_ usage:UInt32,_ down:Bool) {
+func input(_ device:UInt32,_ usage:UInt32,_ down:Bool,at eventTime:Double?=nil) {
     guard running,!paused,usage==trigger else {return}
+    let received=now()
+    let edge=GestureTime.fresh(eventTime ?? (testing ? received : nil),at:received)
     if !down {
         if owner==device {
             let moved = dragCancelled || !near(downPoint,pointer())
-            let short = !active && !moved && capture==nil && now()-began<threshold
+            let candidate = !active && !moved && capture==nil && press != nil
             stop("")
             dragCancelled=false
             if moved && !testing {gate.clearPendingIfIdle()}
-            if short {clickUp()} else {cancelClicks()}
-        };return
+            if candidate {clickUp(edge)} else {cancelClicks()}
+        } else {cancelClicks()}
+        return
     }
-    if let current=owner {if current != device {cancelClicks()};return}
+    if owner != nil {cancelClicks();return}
     guard voiceSettings?.recording != true,voiceSettings?.trying != true else {cancelClicks();return}
     guard capture==nil,!busy() else {cancelClicks();return}
     generation += 1;owner=device;began=now();downPoint=pointer();dragCancelled=false
     let token=generation
     if !testing && gate.beginPress(token) {cancelDraggedPress(token);return}
-    watchMotion(token)
+    watchMotion()
     if !testing {DispatchQueue.main.asyncAfter(deadline:.now()+threshold){start(token)}}
-    clickDown(device)
+    clickDown(device,edge)
 }
 func removed(_ device:UInt32){
     if device==0 || first?.device==device || press?.device==device || pendingReturn?.click.device==device {cancelClicks()}
@@ -855,9 +952,9 @@ if testing {
     resetCase();tap();removed(1);tap();precondition(returns.isEmpty)
     resetCase();tap(0);tap(0);precondition(returns.isEmpty)
     resetCase();let tmpClick=Click(focus:currentFocus()!,point:pointer(),device:1,time:now())
-    pendingReturn=PendingReturn(click:tmpClick,token:generation-1,released:now())
+    pendingReturn=PendingReturn(first:tmpClick,click:tmpClick,token:generation-1,released:now())
     emitReturn(generation-1);precondition(returns.isEmpty && pendingReturn==nil)
-    pendingReturn=PendingReturn(click:tmpClick,token:generation,released:now())
+    pendingReturn=PendingReturn(first:tmpClick,click:tmpClick,token:generation,released:now())
     emitReturn(generation-1);precondition(pendingReturn?.token==generation)
     clock+=0.51;emitReturn(generation);precondition(returns.isEmpty && pendingReturn==nil)
     print("PASS: single, double (one Return down/up), triple, slow pair, focus, secure, disabled, readonly, modifiers, movement, disconnect, tap + hold, stale request")
@@ -885,7 +982,8 @@ IOHIDManagerRegisterInputValueCallback(manager,{_,status,_,value in
     let element=IOHIDValueGetElement(value)
     guard IOHIDElementGetUsagePage(element)==9,IOHIDElementGetUsage(element)==trigger else {return}
     let device=IOHIDElementGetDevice(element)
-    input(IOHIDDeviceGetService(device),trigger,IOHIDValueGetIntegerValue(value) != 0)
+    input(IOHIDDeviceGetService(device),trigger,IOHIDValueGetIntegerValue(value) != 0,
+          at:GestureTime.hid(IOHIDValueGetTimeStamp(value)))
 },nil)
 IOHIDManagerRegisterDeviceRemovalCallback(manager,{_,_,_,device in removed(IOHIDDeviceGetService(device))},nil)
 let lockPath=FileManager.default.temporaryDirectory.appendingPathComponent("VoiceButton-Continuous.lock").path
@@ -941,7 +1039,7 @@ final class MenuController:NSObject,NSApplicationDelegate,NSMenuDelegate {
         }
         runningAppsObservation=observeRunningApps{refreshGestureTools()}
         observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.didActivateApplicationNotification,object:nil,queue:.main){_ in cancelClicks()})
-        distObservers.append(DistributedNotificationCenter.default().addObserver(forName:Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),object:nil,queue:.main){[weak self] _ in self?.refreshIcon()})
+        distObservers.append(DistributedNotificationCenter.default().addObserver(forName:Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),object:nil,queue:.main){[weak self] _ in cancelClicks();self?.refreshIcon()})
         reconnect();refreshIcon()
         if !running {showAccess()} else if !prefs.bool(forKey:"DidShowVoiceSettingsV2") {
             prefs.set(true,forKey:"DidShowVoiceSettingsV2");DispatchQueue.main.async { [weak self] in if !active && owner==nil {self?.setupVoice()} }

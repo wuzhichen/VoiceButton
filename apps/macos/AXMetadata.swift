@@ -85,6 +85,31 @@ enum AXMetadata {
         return only.length
     }
 
+    // AX hit testing uses the top-left origin of the main display. A text
+    // run inside its editor is acceptable, a link, button or another editor
+    // inside the same window is not. Do not inspect titles or text values.
+    static func hitsEditor(_ editor:AXUIElement,at point:CGPoint)->Bool {
+        let y=CGDisplayBounds(CGMainDisplayID()).height-point.y
+        var hit:AXUIElement?
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(),Float(point.x),Float(y),&hit) == .success,
+              let hit=hit else{return false}
+        return belongsToEditor(hit,editor)
+    }
+    static func belongsToEditor(_ hit:AXUIElement,_ editor:AXUIElement)->Bool {
+        var node=hit
+        var pid:pid_t=0,owner:pid_t=0
+        guard AXUIElementGetPid(editor,&pid) == .success,pid>0 else{return false}
+        for _ in 0..<5 {
+            guard AXUIElementGetPid(node,&owner) == .success,owner==pid else{return false}
+            if CFEqual(node,editor) {return true}
+            AXUIElementSetMessagingTimeout(node,0.05)
+            guard let role=attr(node,"AXRole") as? String,role=="AXStaticText" || role=="AXGroup",
+                  let parent=asNode(attr(node,"AXParent")) else{return false}
+            node=parent
+        }
+        return false
+    }
+
     static func check(){
         func rangeValue(_ start:Int,_ length:Int)->AXValue {
             var r=CFRange(location:start,length:length)
@@ -121,7 +146,7 @@ enum AXMetadata {
     }
 }
 
-// The observer lives only between a short click and its expiry or dispatch.
+// Observe from the initial press through expiry, cancellation or dispatch.
 // Compare the observer identity to ignore late notifications from an old pair.
 final class ClickFocusMonitor {
     private var observer:AXObserver?
