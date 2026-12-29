@@ -17,14 +17,17 @@ function Compile([string]$file,[string]$main,[string]$target,[string[]]$sources)
 if ($Observer) {Compile 'VoiceButton.Observer' 'Observer' 'winexe' @("$root\App\Native.cs","$root\App\Diagnostics.cs","$root\App\Surfaces.cs","$root\Tests\Observer.cs");return}
 $files=@([IO.Directory]::GetFiles("$root\App",'*.cs') | Sort-Object)
 Compile 'VoiceButton' 'Program' 'winexe' $files
+$common+='/define:OFFLINE_TEST'
 if ($Test){
   $common+='/r:System.Web.Extensions.dll'
-  Compile 'VoiceButton.Tests' 'Tests' 'exe' ($files+"$root\Tests\Tests.cs")
+  Compile 'VoiceButton.Tests' 'Tests' 'exe' ($files+"$root\Tests\Tests.cs"+"$root\Tests\DoubleClick.cs")
   & "$out\VoiceButton.Tests.exe" "$shared\tests\GestureVectors.json" "$out"
   if($LASTEXITCODE -ne 0){throw 'Test suite failed'}
 }
 if ($DesktopTest){
-  Compile 'VoiceButton.Lab' 'Lab' 'winexe' ($files+"$root\Tests\Lab.cs")
+  $common+='/define:DESKTOP_TEST'
+  $desktop=$files+"$root\Tests\ControlWindow.cs"
+  Compile 'VoiceButton.Lab' 'Lab' 'winexe' ($desktop+"$root\Tests\Lab.cs")
   $common+='/define:LOCAL_PIPELINE'
-  Compile 'VoiceButton.Pipeline' 'Pipeline' 'winexe' ($files+"$root\Tests\Pipeline.cs")
+  Compile 'VoiceButton.Pipeline' 'Pipeline' 'winexe' ($desktop+"$root\Tests\Pipeline.cs")
 }

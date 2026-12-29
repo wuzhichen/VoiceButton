@@ -12,11 +12,12 @@ namespace VoiceButton {
 // Feed the production hook/Raw Input routing decisions, not pre-filtered clicks.
 internal sealed partial class MouseSource {
     uint testTick;
-    MouseSource(bool protect,bool valid){
+    MouseSource(bool protect,bool valid,Func<Point,long,Target> sample=null){
         stats=new Metrics{RawOk=true,HookOk=true};
         tickCount=()=>testTick;
         cursor=()=>Point.Empty;
-        targetAt=(point,now)=>valid?new Target{Valid=true,Voice=true,Edit=true,Id="local",Layout=1,Selection=false,OverEditor=true}:null;
+        targetAt=sample??((point,now)=>valid?new Target{Valid=true,Voice=true,Edit=true,Id="local",Layout=1,Selection=false,OverEditor=true,
+            Window=(IntPtr)1,Focus=(IntPtr)2,Hit=(IntPtr)2,Pid=9}:null);
         GestureInput=true;Protect=protect;Enabled=true;
     }
     bool HookEdge(bool down,long time,uint stamp=0){return RouteButton(down?0x207:0x208,3,Point.Empty,time,stamp);}
@@ -83,7 +84,7 @@ internal sealed partial class MouseSource {
             using(var source=new MouseSource(true,true)){
                 var match=new Matcher();
                 bool protectedDown=source.Feed(down,true,100)&&source.Captured==1;
-                var start=source.DrainEdges(match,135,false);
+                var start=source.DrainEdges(match,100+Matcher.PairMs+1,false);
                 bool live=source.middle.BlockInjected(true,320)&&source.middle.BlockInjected(false,321);
                 // The capture window can turn off new presses while we own the up.
                 source.Enabled=false;
@@ -203,7 +204,7 @@ internal sealed partial class Controller {
         cfg=new Settings();panel=local;output=simulated;gesture=new Gesture(this);
     }
 }
-internal class Tests:IEffects {
+internal partial class Tests:IEffects {
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr SendMessage(IntPtr w,int m,IntPtr a,IntPtr b);
     static int pass,fail,extra;static readonly List<string> log=new List<string>();
     static void Log(string text){Console.WriteLine(text);log.Add(text);}
@@ -227,13 +228,19 @@ internal class Tests:IEffects {
     }
     void Start(Map cfg){sink=new LocalEdit();var _=sink.Handle;
         bool password=Flag(cfg,"password",false);g=new Gesture(this){AllowDouble=Flag(cfg,"doubleEnabled",true)};
-        f=new Target{Id="editor-A",Window=(IntPtr)1,Focus=(IntPtr)2,Hit=(IntPtr)2,Pid=9,Layout=123,Selection=Flag(cfg,"selection",false),Compose=Flag(cfg,"composing",false),Valid=!password,Voice=!password,OverEditor=true,Edit=Flag(cfg,"editable",true),Busy=Flag(cfg,"physicalAlt",false)};}
+        f=new Target{Id="editor-A",Window=(IntPtr)1,Focus=(IntPtr)2,Hit=(IntPtr)2,Pid=9,Layout=123,
+            Selection=Flag(cfg,"selection",false)||Flag(cfg,"unknownSelection",false),
+            Compose=Flag(cfg,"composing",false),UnknownComposition=Flag(cfg,"unknownComposition",false),
+            Valid=!password,Voice=!password,OverEditor=Flag(cfg,"overEditor",true),Edit=Flag(cfg,"editable",true),Busy=Flag(cfg,"physicalAlt",false)};}
     void Run(Map data,Map defs){var init=data.ContainsKey("initial")?(Map)data["initial"]:new Map();Start(init);
         g.Hold=Num(defs["holdMs"]);g.DoubleMs=Num(defs["doubleMs"]);
-        foreach(object[] ev in (object[])data["events"]){Advance(Num(ev[0]));string type=(string)ev[1];object arg=ev.Length>2?ev[2]:null;int dev=arg!=null&&arg.ToString()=="B"?2:1;
+        foreach(object[] ev in (object[])data["events"]){Advance(Num(ev[0]));string type=(string)ev[1];object arg=ev.Length>2?ev[2]:null;int dev=arg as string=="?"?0:arg as string=="B"?2:1;
             switch(type){case "D":if(!paused&&!sleep)g.Down(time,p,dev,f.Copy(),10);break;
             case "U":g.Up(time,p,dev,f.Copy());break;
             case "move":p.X+=Num(arg);g.Move(p);break;
+            case "selection":f.Selection=(bool)arg||Flag(init,"unknownSelection",false);break;
+            case "composition":f.Compose=(bool)arg;break;
+            case "interrupt":g.Interfere();break;
             case "focus":f.Id=(string)arg;f.Revision++;g.Reset();break;
             case "pause":paused=true;g.Reset();break;case "sleep":sleep=true;g.Reset();break;case "wake":sleep=false;g.Reset();break;
             case "detach":g.Detach(dev);break;
@@ -317,6 +324,7 @@ internal class Tests:IEffects {
     }
     static void Extra(string dir){
         MouseSource.CheckRoutes(Check);
+        CheckDoubleClick();
         CheckMiddleProtection();
         Check("missing IME context or failed length query is unknown",Access.Composition(IntPtr.Zero)==null&&
             Access.CompositionLength(-1)==null&&Access.CompositionLength(-2)==null&&
@@ -546,7 +554,8 @@ internal class Tests:IEffects {
                 CheckOrderedPress(passthrough,interruption);
         var match=new Matcher();match.Add(Sig(SignalType.RawDown,1,7));match.Add(Sig(SignalType.Down,3,0));Check("raw before hook",match.Next(3,false).Device==7&&!match.Pending);
         match.Add(Sig(SignalType.Up,9,0));match.Add(Sig(SignalType.RawUp,11,7));Check("hook before raw",match.Next(12,false).Device==7);
-        match.Add(Sig(SignalType.Down,20,0));Check("raw missing -> no identity",match.Next(25,false)==null&&match.Next(51,false).Device==0);
+        match.Add(Sig(SignalType.Down,20,0));Check("raw missing -> no identity",match.Next(25,false)==null&&
+            match.Next(20+Matcher.PairMs,false)==null&&match.Next(21+Matcher.PairMs,false).Device==0);
         match.Add(Sig(SignalType.Up,55,0));Check("release does not wait",match.Next(55,true).Device==0);
         match.Add(Sig(SignalType.RawDown,60,7));match.Add(Sig(SignalType.RawDown,61,8));
         Check("unrelated raw packet retained on removal",!match.DeviceRemoved(8));

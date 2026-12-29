@@ -11,7 +11,12 @@ internal sealed class Target {
     public Target Copy(){return (Target)MemberwiseClone();}
 }
 internal sealed class Stroke { public long At; public int Device; public Point Point; public Target T; public double Limit=10; public bool Marked,Passthrough;
-    public bool Near(Point p){double x=p.X-(double)Point.X,y=p.Y-(double)Point.Y;return x*x+y*y<=Limit*Limit;}
+    // A pending Enter keeps both down positions through the asynchronous
+    // editor check. The second click cannot move the first click's radius.
+    public Stroke First;
+    public bool Near(Point p){return Rules.Near(Point,p,Limit);}
+    public bool NearPair(Point p){return Near(p)&&(First==null||First.Near(p));}
+    public bool SameEditor(Target f){return T.Editor&&T.Hit!=IntPtr.Zero&&T.Same(f)&&f.Editor&&T.Hit==f.Hit;}
 }
 internal interface IEffects {
     bool Begin(Stroke s); void End(bool normal); void Click(Stroke s); void Return(Stroke s,long ticket,long at); void Invalidate();
@@ -34,7 +39,9 @@ internal sealed class Gesture {
     public Gesture(IEffects effects){fx=effects;}
     void CancelFirst(){first=otherTap=null;second=false;}
     void Disarm(){Ticket++;send=null;fx.Invalidate();}
-    public void Reset(){Disarm();CancelFirst();press=null;longPress=moved=false;coolUntil=tailUntil=0;bool live=speaking;speaking=false;if(live)fx.End(false);}
+    // Sending Enter may itself change focus. Keep the original cooldown
+    // deadline across resets, without extending it or carrying a candidate.
+    public void Reset(){Disarm();CancelFirst();press=null;longPress=moved=false;tailUntil=0;bool live=speaking;speaking=false;if(live)fx.End(false);}
     public bool AffectedByRemoval(int dev){
         return Pending&&(dev==0||Device==0||Device==dev||(first!=null&&first.Device==dev)||(otherTap!=null&&otherTap.Device==dev));
     }
@@ -44,7 +51,7 @@ internal sealed class Gesture {
         Disarm();if(f==null||f.Busy){CancelFirst();return;}
         press=new Stroke{At=t,Point=p,Device=device,T=f,Limit=tolerance,Marked=Guard&&t<tailUntil,Passthrough=passthrough};
         moved=false;longPress=false;holdFrom=t;
-        second=first!=null && !first.Marked && AllowDouble && t>=coolUntil && t>=first.At && t-first.At<=DoubleMs && device>0 && first.Device==device && first.Near(p) && first.T.Same(f) && f.Editor;
+        second=first!=null && !first.Marked && AllowDouble && t>=coolUntil && t>=first.At && t-first.At<=DoubleMs && device>0 && first.Device==device && first.Near(p) && first.SameEditor(f);
         if(!second && first!=null){
             var old=first;CancelFirst();
             if(old.T.SameClick(f)&&old.Near(p)){
@@ -56,7 +63,7 @@ internal sealed class Gesture {
         }
     }
     public void Move(Point p){if(press!=null&&!press.Near(p))moved=true;
-        if(first!=null&&!first.Near(p))CancelFirst();if(send!=null&&!send.Near(p))Disarm();}
+        if(first!=null&&!first.Near(p))CancelFirst();if(send!=null&&!send.NearPair(p))Disarm();}
     public void NoDouble(){CancelFirst();Disarm();if(press!=null)press.T.OverEditor=false;}
     public void DelayedDown(long t){
         if(press==null||longPress)return;
@@ -80,9 +87,9 @@ internal sealed class Gesture {
             if(!moved && !press.Marked && f!=null && !f.Busy && f.Valid && f.Voice && !f.Compose && press.T.Same(f))speaking=fx.Begin(press);
         }
         if(first!=null&&!Active&&t-first.At>DoubleMs){var s=first;CancelFirst();if(s.T.SameClick(f)&&s.Near(p))fx.Click(s);}
-        if(send!=null&&t>=dispatchAt){var s=send;send=null;if(!Active && AllowDouble && t-dispatchAt<200 && s.T.Same(f)&&f.Editor&&s.Near(p))fx.Return(s,Ticket,t);}
+        if(send!=null&&t>=dispatchAt){var s=send;send=null;if(!Active && AllowDouble && t-dispatchAt<200 && s.SameEditor(f)&&s.NearPair(p))fx.Return(s,Ticket,t);}
     }
-    public void Up(long t,Point p,int device,Target f,long duration=-1,bool nextCaptured=false){
+    public void Up(long t,Point p,int device,Target f,long duration=-1,bool nextCaptured=false,Target observed=null){
         if(press==null)return;
         bool paired=device>0&&press.Device>0;
         if(paired&&device!=press.Device){Reset();return;}
@@ -93,7 +100,9 @@ internal sealed class Gesture {
             var old=otherTap;otherTap=null;
             if(old.T.SameClick(f)&&old.Near(p)&&s.At-old.At<=DoubleMs)fx.Click(old);
         }
-        if(!AllowDouble || !paired || !s.T.Editor || !s.T.Same(f) || !f.Editor){
+        // A newer snapshot cannot undo an unsafe release while the hook
+        // was waiting for a Raw Input packet to identify the mouse.
+        if(!AllowDouble || !paired || !s.SameEditor(f) || observed!=null&&!s.SameEditor(observed)){
             CancelFirst();
             // An unmatched cross-channel up may be resolved by the next
             // down. Wait for that tap to finish before restoring the click.
@@ -101,12 +110,18 @@ internal sealed class Gesture {
             return;
         }
         if(t<coolUntil||s.At<coolUntil){CancelFirst();return;}
-        if(second&&first!=null&&first.Near(p)){CancelFirst();coolUntil=t+450;dispatchAt=t+45;send=s;return;}
+        if(second&&first!=null&&first.Near(p)){s.First=first;CancelFirst();coolUntil=t+450;dispatchAt=t+45;send=s;return;}
         first=s;
     }
 }
 internal enum Settle { Wait,Copy,Manual,Close }
 internal static class Rules {
+    internal const int MaxDoubleMs=500,ReturnTimeoutMs=300;
+    public static double MotionLimit(IntPtr window){return Math.Max(10,N.GetDpiForWindow(window)/9.6);}
+    public static bool Near(Point origin,Point p,double limit){
+        double x=p.X-(double)origin.X,y=p.Y-(double)origin.Y;
+        return x*x+y*y<=limit*limit;
+    }
     internal const int QuietMs=650,MinAfterUpMs=850,SettleTimeoutMs=8000;
     public static long CheckAt(long released,long changed){
         return Math.Min(released+SettleTimeoutMs,Math.Max(released+MinAfterUpMs,changed+QuietMs));

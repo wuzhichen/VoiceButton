@@ -137,6 +137,15 @@ internal sealed class ProcCache {
 }
 internal sealed class View {
     public Target T=new Target();public Rectangle Rect;public long Start;public int Pass;public string Why="等待确认焦点";
+    public bool Native;
+    public Target At(Point pt){
+        var f=T.Copy();f.Hit=N.WindowFromPoint(pt);
+        // A UIA rectangle may include a native scrollbar or be overlaid
+        // by another child of the same top-level window.
+        f.OverEditor=f.Hit!=IntPtr.Zero&&Rect.Contains(pt)&&N.GetAncestor(f.Hit,2)==f.Window&&
+            (!Native||f.Hit==f.Focus&&N.InClient(f.Hit,pt));
+        return f;
+    }
 }
 // Never read Value, Name, document text or clipboard data. All provider calls run on one MTA worker.
 internal sealed class Probe:IDisposable {
@@ -146,6 +155,9 @@ internal sealed class Probe:IDisposable {
     readonly ProcCache procs=new ProcCache();
     volatile bool quit,suspended; volatile View last=new View();int request;long revision,activeUntil,lastWake;int ime;long lastIme;
     public IntPtr Practice;public volatile bool PracticeIme;
+#if OFFLINE_TEST
+    internal volatile int OfflineChild=-1;
+#endif
     public bool Suspended {
         get{return suspended;}
         set{if(suspended!=value){suspended=value;if(value)wake.Set();else Changed();}}
@@ -279,6 +291,12 @@ internal sealed class Probe:IDisposable {
     }
     void Inspect(View v,CacheRequest properties){
         var t=v.T;t.Revision=Revision;t.Window=N.GetForegroundWindow();t.Layout=InputSource.Current(t.Window);if(t.Window==IntPtr.Zero||!N.DefaultDesktop())return;
+#if OFFLINE_TEST
+        int owner;
+        if(N.GetWindowThreadProcessId(t.Window,out owner)==0||owner!=N.Self&&owner!=OfflineChild){
+            v.Why="离线窗口未获得前台";return;
+        }
+#endif
         t.Focus=N.Focus(t.Window,out t.Pid);if(t.Focus==IntPtr.Zero||!N.IsWindowEnabled(t.Focus))return;
         bool local=t.Pid==N.Self;if(local&&t.Focus!=Practice){v.Why="本程序非练习区";return;}
         string proc;
@@ -290,12 +308,18 @@ internal sealed class Probe:IDisposable {
         var top=N.Class(t.Window);string fc=N.Class(t.Focus);
         if(Access.Excluded(proc,top)||Access.Excluded(proc,fc)){v.Why="受保护窗口，原样放行";return;}
         bool explorer=proc.Equals("explorer",StringComparison.OrdinalIgnoreCase);
-        bool native=NativeEdit(fc);int style=native?N.GetWindowLong(t.Focus,-16):0;
+        bool native=NativeEdit(fc);v.Native=native;int style=native?N.GetWindowLong(t.Focus,-16):0;
         if((style&0x20)!=0){v.Why="密码框，原样放行";return;}
         // One fresh batch per inspection. Query selection and read-only
         // patterns separately, without fetching Value, Name or document text.
         AutomationElement e;
-        using(properties.Activate()){e=AutomationElement.FocusedElement;}
+        using(properties.Activate()){
+#if DESKTOP_TEST
+            e=N.LocalWindow?AutomationElement.FromHandle(t.Focus):AutomationElement.FocusedElement;
+#else
+            e=AutomationElement.FocusedElement;
+#endif
+        }
         if(e==null)return;
         var a=e.Cached;if(!a.IsEnabled||a.IsPassword){v.Why="非活动或敏感控件";return;}
         var role=a.ControlType; bool textRole=role==ControlType.Edit||role==ControlType.Document;
@@ -306,7 +330,13 @@ internal sealed class Probe:IDisposable {
         bool pulse=!embedded&&PulseSurface(proc,top,t.Focus==t.Window,role);
         bool inView=explorer&&InFileView(t.Focus,t.Window);
         t.Shell=pulse||explorer&&FileSurface(top,fc,role,inView);
-        if(!a.HasKeyboardFocus&&!pulse&&!(t.Shell&&inView)){v.Why="未确认键盘焦点";return;}
+        bool focused=a.HasKeyboardFocus;
+#if DESKTOP_TEST
+        // In the non-input desktop fixture only the pinned window's actual
+        // GUI thread focus is available. Never grant this to an external app.
+        if(N.LocalWindow&&local&&!embedded)focused=Matches(t);
+#endif
+        if(!focused&&!pulse&&!(t.Shell&&inView)){v.Why="未确认键盘焦点";return;}
         // Explorer can move UIA focus between the list and its blank pane during a hold.
         // Keep a stable identity only for this non-editable surface. Never allow Enter here.
         if(t.Shell){
@@ -327,7 +357,7 @@ internal sealed class Probe:IDisposable {
                     object att=sel.GetAttributeValue(TextPattern.IsReadOnlyAttribute);if(att is bool)tr=(bool)att;}
             }
         }
-        t.Edit=Rules.Writable(a.IsEnabled,a.IsKeyboardFocusable&&a.HasKeyboardFocus,a.IsPassword,textRole,ro,tr);
+        t.Edit=Rules.Writable(a.IsEnabled,a.IsKeyboardFocusable&&focused,a.IsPassword,textRole,ro,tr);
         if(embedded)SetWebRoute(t,role,a.ProcessId);
         if(explorer&&!t.Edit){v.Why="资源管理器焦点不明，原样放行";return;}
         // Other non-editable locations use only the configured native IME shortcut.
@@ -337,8 +367,7 @@ internal sealed class Probe:IDisposable {
         t.Valid=true;v.Why=embedded?(t.Shell?"WebView2 临时听写":"WebView2 仅语音"):t.Compose?"IME 组字中":t.Edit?(t.Selection?"选区存在或未知，禁用回车":t.UnknownComposition?"组字状态未知，禁用回车":"可编辑焦点"):"非编辑区域";
     }
     public bool Matches(Target t){int pid;return t!=null && t.Window!=IntPtr.Zero&&t.Window==N.GetForegroundWindow() && t.Layout==InputSource.Current(t.Window) && t.Revision==Revision && N.Focus(t.Window,out pid)==t.Focus&&pid==t.Pid;}
-    public Target Current(Point pt,int key){var v=last;var f=v.T.Copy();if(!f.Valid||!Rules.Fresh(N.Now,v.Start)||!Matches(f))f.Valid=false;
-        f.Hit=N.WindowFromPoint(pt);f.OverEditor=v.Rect.Contains(pt)&&N.GetAncestor(f.Hit,2)==f.Window;
+    public Target Current(Point pt,int key){var v=last;var f=v.At(pt);if(!f.Valid||!Rules.Fresh(N.Now,v.Start)||!Matches(f))f.Valid=false;
         f.Busy=N.Busy(key);CheckComposition(f);return f;}
 }
 }

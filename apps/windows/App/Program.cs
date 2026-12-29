@@ -37,7 +37,11 @@ internal sealed partial class Controller {
         LoadArt();pulse.Tick+=(o,e)=>{frame=(frame+1)%StatusArt.Frames.GetLength(0);RefreshTray();};
         menu=new ContextMenuStrip{ShowImageMargin=false,ShowCheckMargin=true,Font=new Font("Microsoft YaHei UI",9.5f)};
         menu.Opening+=(o,e)=>{Rebuild();e.Cancel=false;};menu.Items.Add("VoiceButton");
-        tray=new NotifyIcon{Icon=icons[0],Visible=true,Text="VoiceButton",ContextMenuStrip=menu};tray.MouseClick+=(o,e)=>{if(e.Button==MouseButtons.Left)ShowDiag();};}
+        tray=new NotifyIcon{Icon=icons[0],Text="VoiceButton",ContextMenuStrip=menu};
+#if !OFFLINE_TEST
+        tray.Visible=true;
+#endif
+        tray.MouseClick+=(o,e)=>{if(e.Button==MouseButtons.Left)ShowDiag();};}
     void Toggle(){paused=!paused;Reset(paused?"只观察，不接管按键":"等待操作",false);}
     void EditSetting(Action change){Reset("应用设置",false);change();Apply();last=cfg.Save(Settings.FileName)?"设置已保存":"保存失败："+cfg.LastSaveError.ToString("X8");}
     TrayRow Item(string text,Action action,bool? check=null,string glyph="",string detail=""){

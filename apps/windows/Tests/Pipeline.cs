@@ -32,12 +32,34 @@ internal sealed partial class Controller {
         if(origin!=null){if(!origin.HasExited)origin.CloseMainWindow();origin.Dispose();}
         steps.Stop();last=message;paused=true;Apply();
         if(auto){
-            System.IO.File.WriteAllText(Application.ExecutablePath+".txt",(ok?"PASS ":"FAIL ")+message+" / "+probe.Latest.Why);
+            N.WriteResult((ok?"PASS ":"FAIL ")+message+" / "+probe.Latest.Why);
             Environment.ExitCode=ok?0:1;Quit();
         }
     }
-    public void RunLocal(){source.Enabled=false;diag.Text="VoiceButton  |  本地链路自测";started=N.Now;steps.Tick+=(o,e)=>Simulate();steps.Start();}
+    public void RunLocal(){source.Enabled=false;diag.Text="VoiceButton  |  本地链路自测";
+        if(N.LocalWindow){N.UseTestWindow(diag);probe.Changed();}
+        started=N.Now;steps.Tick+=(o,e)=>Simulate();steps.Start();}
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr SendMessage(IntPtr w,int msg,IntPtr a,IntPtr b);
+    // Arm the actual asynchronous verification, then deliver a cancellation
+    // in the same UI turn, before the timer can observe a returned pointer.
+    int CheckCanceledReturns(){
+        int canceled=0;
+        var target=probe.Current(center,cfg.Key);
+        if(!target.Editor||!diag.Editor.Focused)return 0;
+        var first=new Stroke{Point=new Point(center.X-8,center.Y),T=target,Device=6};
+        var second=new Stroke{Point=center,T=target,Device=6,First=first};
+        foreach(var type in new[]{SignalType.Move,SignalType.Ime,SignalType.Interfered,SignalType.Unidentified}){
+            recentUp=N.Now;lastInput=Access.LastInput();
+            Return(second,gesture.Ticket,recentUp);
+            if(verify==null||lastInput==0)break;
+            source.Queue.Enqueue(new Signal{Type=type,Generation=source.CurrentGeneration,
+                At=recentUp,Point=new Point(center.X+4,center.Y)});
+            Drain();
+            if(verify!=null)break;
+            canceled++;
+        }
+        return canceled;
+    }
     void Simulate(){if(diag.IsDisposed||exiting){steps.Stop();return;}long elapsed=N.Now-started;
         if(phase==0){if(elapsed>3500){Complete(false,"focus timeout");return;}if(elapsed<350||!m.HookOk||!probe.Latest.T.Valid||!diag.Editor.Focused)return;
             paused=false;cfg.Double=true;cfg.Hold=180;cfg.Button=3;Apply();source.Enabled=false;
@@ -45,7 +67,9 @@ internal sealed partial class Controller {
         if(phase<9&&!diag.Editor.Focused){last="测试中止：离开练习框";Complete(false,last);return;}
         int[] due={0,10,80,195,260,850,920,1610,2000,2350,3550,3900,4450,4510,4620,4680,5100};if(elapsed<due[phase])return;
         if(phase==9){
-            if(origin==null){origin=System.Diagnostics.Process.Start(Application.ExecutablePath,"--origin");return;}
+            // Single-window mode does not test cross-process panel activation.
+            if(N.LocalWindow){phase=12;started=N.Now-due[12]+100;return;}
+            if(origin==null){origin=System.Diagnostics.Process.Start(Application.ExecutablePath,"--origin");probe.OfflineChild=origin.Id;probe.Changed();return;}
             var local=probe.Latest.T;
             if(elapsed>5300){Complete(false,"offline foreground timeout");return;}
             if(!local.Valid||local.Pid!=origin.Id||!probe.Matches(local)||elapsed<3100)return;
@@ -57,16 +81,18 @@ internal sealed partial class Controller {
             if(panel==null||!panel.Waiting||scanDown!=1||scanUp!=1||diag.Editor.Returns!=1){
                 Complete(false,"panel release or first double failed");return;
             }
-            N.SetForegroundWindow(diag.Handle);diag.Activate();diag.Editor.Focus();phase++;return;
+            probe.OfflineChild=-1;N.SetForegroundWindow(diag.Handle);diag.Activate();diag.Editor.Focus();phase++;return;
         }
-        if(phase>=12&&(!diag.Editor.Focused||panel!=null||parked==null)){
+        if(phase>=12&&(!diag.Editor.Focused||panel!=null||!N.LocalWindow&&parked==null)){
             Complete(false,"recovery phase="+phase+" focused="+diag.Editor.Focused+" active="+(panel!=null)+" parked="+(parked!=null)+" foreground="+(N.GetForegroundWindow()==diag.Handle)+" last="+last);return;
         }
         if(phase==16){
+            int panels=N.LocalWindow?0:1;
+            int canceled=CheckCanceledReturns();
             bool ok=diag.Editor.Returns==2&&diag.Editor.Lines.Length==3&&diag.Editor.Downs==1&&diag.Editor.Ups==1&&
-                voice==1&&ended==2&&m.Matched==14&&scanDown==1&&scanUp==1&&!output.Dirty;
+                voice==1&&ended==1+panels&&m.Matched==12+2*panels&&scanDown==panels&&scanUp==panels&&!output.Dirty&&canceled==4;
             Complete(ok,"click="+diag.Editor.Downs+"/"+diag.Editor.Ups+" Enter="+diag.Editor.Returns+
-                " holds="+(voice+scanDown)+"/"+ended+" paired="+m.Matched+" E0 38="+scanDown+"/"+scanUp);
+                " holds="+(voice+scanDown)+"/"+ended+" paired="+m.Matched+" E0 38="+scanDown+"/"+scanUp+" canceled="+canceled+"/4");
             return;
         }
         bool down=phase>=12?phase%2==0:phase%2==1;source.Captured=down?1:0;
