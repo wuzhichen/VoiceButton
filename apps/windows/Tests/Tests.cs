@@ -213,7 +213,7 @@ internal partial class Tests:IEffects {
     public bool Begin(Stroke s){Require(!held,"double ownership");pressed++;held=true;return true;}
     public void End(bool normal){Require(held,"orphan keyup");released++;held=false;releaseAt=time;}
     public void Click(Stroke s){SendMessage(sink.Handle,0x207,(IntPtr)16,IntPtr.Zero);SendMessage(sink.Handle,0x208,IntPtr.Zero,IntPtr.Zero);}
-    public void Return(Stroke s,long id,long at){Require(id==g.Ticket&&!held&&f.Editor&&s.T.Same(f),"stale Enter");SendMessage(sink.Handle,0x100,(IntPtr)13,(IntPtr)1);SendMessage(sink.Handle,0x101,(IntPtr)13,(IntPtr)unchecked((int)0xc0000001));pairs++;}
+    public void Return(Stroke s,long id,long at){Require(id==g.Ticket&&!held&&s.SameEditor(f),"stale Enter");SendMessage(sink.Handle,0x100,(IntPtr)13,(IntPtr)1);SendMessage(sink.Handle,0x101,(IntPtr)13,(IntPtr)unchecked((int)0xc0000001));pairs++;g.Report.Finish(DoubleReport.Sent(s,f));}
     public void Invalidate(){}
     static void Require(bool ok,string why){if(!ok)throw new Exception(why);}
     static void Check(string name,bool ok){if(!ok){fail++;Log("FAIL  "+name);}else{extra++;Log("PASS  "+name);}}
@@ -239,7 +239,7 @@ internal partial class Tests:IEffects {
             case "U":g.Up(time,p,dev,f.Copy());break;
             case "move":p.X+=Num(arg);g.Move(p);break;
             case "selection":f.Selection=(bool)arg||Flag(init,"unknownSelection",false);break;
-            case "composition":f.Compose=(bool)arg;break;
+            case "composition":f.Compose=(bool)arg;if(f.Compose)f.ImeRevision++;break;
             case "interrupt":g.Interfere();break;
             case "focus":f.Id=(string)arg;f.Revision++;g.Reset();break;
             case "pause":paused=true;g.Reset();break;case "sleep":sleep=true;g.Reset();break;case "wake":sleep=false;g.Reset();break;
@@ -338,8 +338,8 @@ internal partial class Tests:IEffects {
             }
             unknownIme.Advance(600);unknownIme.g.Down(600,unknownIme.p,1,unknownIme.f.Copy(),10);
             unknownIme.Advance(900);unknownIme.g.Up(900,unknownIme.p,1,unknownIme.f.Copy());
-            Check("unknown composition blocks Enter and preserves clicks and dictation",
-                unknownIme.pairs==0&&unknownIme.sink.Downs==2&&unknownIme.pressed==1&&unknownIme.released==1);
+            Check("unknown composition alone allows one Enter and preserves dictation",
+                unknownIme.pairs==1&&unknownIme.sink.Downs==0&&unknownIme.sink.Ups==0&&unknownIme.pressed==1&&unknownIme.released==1);
         }finally{unknownIme.sink.Dispose();}
         var duplicate=new Tests();duplicate.Start(new Map());
         try{
@@ -383,7 +383,7 @@ internal partial class Tests:IEffects {
         Check("Pulse preserves editor and child focus",!Probe.PulseSurface("pulse","PulseMainWindow",true,Role.Edit)&&!Probe.PulseSurface("pulse","PulseMainWindow",false,Role.Pane));
         Check("WebView blank document or pane",Probe.WebPanel(Role.Document,false)&&Probe.WebPanel(Role.Pane,false));
         Check("WebView preserves input controls",!Probe.WebPanel(Role.Edit,false)&&!Probe.WebPanel(Role.ComboBox,false)&&!Probe.WebPanel(Role.Document,true));
-        var web=new Target{Valid=true,Edit=true,Selection=false,OverEditor=true,Layout=1,Id="same"};
+        var web=new Target{Valid=true,Edit=true,Selection=false,OverEditor=true,Layout=1,Id="same",UnknownComposition=true};
         var otherWeb=web.Copy();
         Probe.SetWebRoute(web,Role.Edit,11);Probe.SetWebRoute(otherWeb,Role.Edit,12);
         Check("WebView no Enter or cross-process match",!web.Shell&&!web.Editor&&!web.Same(otherWeb));

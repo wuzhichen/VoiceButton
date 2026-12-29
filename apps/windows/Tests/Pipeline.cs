@@ -53,7 +53,7 @@ internal sealed partial class Controller {
     int CheckCanceledReturns(){
         int canceled=0;
         var target=probe.Current(center,cfg.Key);
-        if(!target.Editor||!diag.Editor.Focused)return 0;
+        if(!target.Editor||(phase==18?childEditor==null||target.Pid!=childEditor.Id:!diag.Editor.Focused))return 0;
         var first=new Stroke{Point=new Point(center.X-8,center.Y),T=target,Device=6};
         var second=new Stroke{Point=center,T=target,Device=6,First=first};
         foreach(var type in new[]{SignalType.Move,SignalType.Ime,SignalType.Interfered,SignalType.Unidentified,SignalType.EditorChanged}){
