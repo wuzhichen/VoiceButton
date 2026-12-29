@@ -76,13 +76,13 @@ enum AXMetadata {
         }
         return length
     }
-    static func selectionLength(_ values:Values)->Int? {
+    static func selection(_ values:Values)->CFRange? {
         let single=range(values[selectionKey])
         if values[selectionKey] != nil && single==nil {return nil}
-        guard let many=values[selectionsKey] else{return single?.length}
+        guard let many=values[selectionsKey] else{return single}
         guard let list=many as? [AnyObject],list.count==1,let only=range(list[0]) else{return nil}
         if let r=single,r.location != only.location || r.length != only.length {return nil}
-        return only.length
+        return only
     }
 
     // AX hit testing uses the top-left origin of the main display. A text
@@ -135,13 +135,15 @@ enum AXMetadata {
             precondition(missing == [markedKey,legacyMarkedKey])
             return [markedKey:empty]
         }!
-        precondition(selectionLength(filled)==0 && markedLength(filled)==0)
+        precondition(selection(filled)?.length==0 && markedLength(filled)==0)
         precondition(completeRanges(partial){_ in nil} == nil)
         precondition(markedLength(completeRanges(partial){_ in [:]}!) == nil)
-        precondition(selectionLength([selectionKey:empty,selectionsKey:[busy] as NSArray]) == nil)
-        precondition(selectionLength([selectionsKey:[empty,empty] as NSArray]) == nil)
-        precondition(selectionLength([selectionKey:empty,selectionsKey:[empty] as NSArray])==0)
-        precondition(selectionLength([selectionsKey:[busy] as NSArray])==1)
+        precondition(selection([selectionKey:empty,selectionsKey:[busy] as NSArray]) == nil)
+        precondition(selection([selectionsKey:[empty,empty] as NSArray]) == nil)
+        precondition(selection([selectionKey:empty,selectionsKey:[empty] as NSArray])?.length==0)
+        precondition(selection([selectionsKey:[busy] as NSArray])?.length==1)
+        precondition(selection([selectionKey:empty,selectionsKey:[rangeValue(1,0)] as NSArray]) == nil)
+        precondition(selection([selectionKey:rangeValue(27,0)])?.location==27)
         print("PASS: AX batch partial errors, missing/invalid ranges, native and legacy composition states")
     }
 }
@@ -150,25 +152,46 @@ enum AXMetadata {
 // Compare the observer identity to ignore late notifications from an old pair.
 final class ClickFocusMonitor {
     private var observer:AXObserver?
+    private var editor:AXUIElement?
     func stop(){
         guard let previous=observer else{return}
-        observer=nil
+        observer=nil;editor=nil
         CFRunLoopRemoveSource(CFRunLoopGetMain(),AXObserverGetRunLoopSource(previous),.commonModes)
     }
-    func start(_ pid:pid_t)->Bool {
+    private func changed(_ sender:AXObserver,_ element:AXUIElement,_ name:String) {
+        guard observer === sender else{return}
+        if name == kAXFocusedUIElementChangedNotification {
+            cancelClicks("未发送：输入焦点已变化")
+        } else if let editor=editor,CFEqual(element,editor) {
+            cancelClicks("未发送：输入内容或组字状态已变化")
+        }
+    }
+    func start(_ target:Focus)->Bool {
         stop()
+        var pid:pid_t=0
+        guard let node=target.node,AXUIElementGetPid(node,&pid) == .success,
+              pid>0,pid==target.pid else{return false}
         var result:AXObserver?
-        let status=AXObserverCreate(pid,{sender,_,_,context in
+        let status=AXObserverCreate(pid,{sender,element,name,context in
             guard let context=context else{return}
             let monitor=Unmanaged<ClickFocusMonitor>.fromOpaque(context).takeUnretainedValue()
-            if monitor.observer === sender {cancelClicks()}
+            monitor.changed(sender,element,name as String)
         },&result)
         guard status == .success,let focus=result else{return false}
         let app=AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app,0.05)
         let refcon=Unmanaged.passUnretained(self).toOpaque()
         guard AXObserverAddNotification(focus,app,kAXFocusedUIElementChangedNotification as CFString,refcon) == .success else{return false}
-        observer=focus
+        // A dictation result or IME edit can arrive between two unchanged
+        // caret snapshots. Only a notification from this exact editor vetoes
+        // the pair. Silence never substitutes for any of the range checks.
+        // AppKit also posts selectedTextChanged when setting an unchanged
+        // empty range. Compare the actual caret offsets on the return queue.
+        for event:NSAccessibility.Notification in [.valueChanged,.NSAccessibilityTextInputMarkingSessionBegan] {
+            let added=AXObserverAddNotification(focus,node,event.rawValue as CFString,refcon)
+            guard added == .success || added == .notificationUnsupported else{return false}
+        }
+        observer=focus;editor=node
         CFRunLoopAddSource(CFRunLoopGetMain(),AXObserverGetRunLoopSource(focus),.commonModes)
         return true
     }

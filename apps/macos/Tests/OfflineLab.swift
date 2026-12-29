@@ -3,13 +3,27 @@ import Cocoa
 // This is compiled into the test target only. Both processes use --check:
 // no HID manager, keyboard output, clipboard, or system-wide filtering.
 private let fixtureID = "local.voicebutton.tests.fixture"
+private(set) var offlineEditor: AXUIElement?
+
+// A nonactivating panel can still become key. These controls must never
+// take even a single keystroke from the user's foreground application.
+private final class FixturePanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+private enum Disturbance: String, CaseIterable {
+    case focus, edit, composition, unrelated
+}
 
 func runFixture() {
     precondition(testing && Bundle.main.bundleIdentifier == fixtureID)
+    let disturbance = Disturbance(rawValue: CommandLine.arguments.last!)!
     let application = NSApplication.shared
-    let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 220, height: 192),
-                        styleMask: [.nonactivatingPanel, .titled], backing: .buffered, defer: false)
+    let panel = FixturePanel(contentRect: NSRect(x: 0, y: 0, width: 220, height: 192),
+                             styleMask: [.nonactivatingPanel, .titled], backing: .buffered, defer: false)
     panel.alphaValue = 0
+    panel.ignoresMouseEvents = true
     func field(_ row: Int) -> NSTextView {
         let view = NSTextView(frame: NSRect(x: 0, y: row * 38, width: 220, height: 36))
         panel.contentView?.addSubview(view)
@@ -25,9 +39,17 @@ func runFixture() {
     panel.orderFront(nil)
     marked.setMarkedText("X", selectedRange: NSRange(location: 1, length: 0),
                          replacementRange: NSRange(location: NSNotFound, length: 0))
-    // Exercise the real AX observer without taking keyboard focus from the user.
+    // Drive the same cross-process observer that guards a physical pair.
     let notify = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { _ in
-        NSAccessibility.post(element: plain, notification: .focusedUIElementChanged)
+        precondition(!panel.isKeyWindow && !panel.isMainWindow && !panel.canBecomeKey)
+        switch disturbance {
+        case .focus: NSAccessibility.post(element: plain, notification: .focusedUIElementChanged)
+        case .edit: NSAccessibility.post(element: plain, notification: .valueChanged)
+        case .composition: NSAccessibility.post(element: plain, notification: .NSAccessibilityTextInputMarkingSessionBegan)
+        case .unrelated:
+            NSAccessibility.post(element: selected, notification: .valueChanged)
+            plain.setSelectedRange(plain.selectedRange())
+        }
     }
     _ = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: false) { _ in
         notify.invalidate()
@@ -42,6 +64,10 @@ func runFixture() {
 // the device, clock and focus identity are simulated. --check never posts keys.
 private func checkDouble(_ element: AXUIElement, _ pid: pid_t, allow: Bool) -> Bool {
     precondition(testing && NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == fixtureID)
+    var owner: pid_t = 0
+    precondition(AXUIElementGetPid(element, &owner) == .success && owner == pid)
+    offlineEditor = element
+    defer { offlineEditor = nil; cancelClicks() }
     cancelClicks()
     clock += 1
     simFocus = pid
@@ -52,19 +78,27 @@ private func checkDouble(_ element: AXUIElement, _ pid: pid_t, allow: Bool) -> B
         input(1, 3, false)
         clock += 0.07
     }
-    guard let request = pendingReturn else { return false }
-    let reason = editorBlockReason(element)
-    completeReturn(request, reason, checkedAt: clock)
-    completeReturn(request, reason, checkedAt: clock)
-    return pendingReturn == nil && (reason == nil) == allow && returns == (allow ? [36, -36] : [])
+    guard tapTiming.gap == 0.12 else { return false }
+    if !allow {
+        return pendingReturn == nil && first == nil && returns.isEmpty &&
+            tapTiming.describe(lastStatus, limit: doubleInterval).contains("间隔 120 ms")
+    }
+    guard let request = pendingReturn, request.first.caret === request.click.caret else { return false }
+    emitReturn(request.token)
+    emitReturn(request.token)
+    return pendingReturn == nil && returns == [36, -36]
 }
 
-private func checkFixture(_ pid: pid_t) -> Set<String> {
+private func checkFixture(_ pid: pid_t, _ plain: inout AXUIElement?) -> Set<String> {
     let app = AXUIElementCreateApplication(pid)
     var results = Set<String>()
     var areas = [AXUIElement]()
     func visit(_ element: AXUIElement, _ depth: Int) {
         guard depth < 5 else { return }
+        if attr(element, "AXRole") as? String == "AXWindow",
+           checkDouble(element, pid, allow: false), lastStatus.contains("窗口焦点") {
+            results.insert("window-only")
+        }
         if attr(element, "AXSubrole") as? String == "AXSecureTextField" {
             if checkDouble(element, pid, allow: false) { results.insert("secure") }
             return
@@ -77,7 +111,12 @@ private func checkFixture(_ pid: pid_t) -> Set<String> {
             let allowed = editable(element) && permitsReturn(pos.length, marked)
             guard checkDouble(element, pid, allow: allowed) else { return }
             if !editable(element) { results.insert("read-only") }
-            else if allowed && pos.count == 2 && pos.offset == 1 { results.insert("caret") }
+            else if allowed && pos.count == 2 && pos.offset == 1 {
+                let different = ClickCaret()
+                guard different.accepts(0), editorBlockReason(element, caret: different) == "未发送：光标位置已变化" else { return }
+                plain = element
+                results.insert("caret")
+            }
             else if !allowed && marked == 1 { results.insert("composition") }
             else if !allowed && pos.length == 1 { results.insert("selection") }
             return
@@ -107,16 +146,18 @@ func runOfflineLab() throws {
         previous = running
     }
     defer { observer.invalidate(); cancelClicks() }
-    for trial in 1...3 {
+    let required: Set<String> = ["caret", "selection", "composition", "read-only", "secure", "same-editor", "window-only"]
+    for trial in Disturbance.allCases {
         let config = NSWorkspace.OpenConfiguration()
         config.activates = false
         config.addsToRecentItems = false
         config.createsNewApplicationInstance = true
-        config.arguments = ["--check", "--fixture"]
+        config.arguments = ["--check", "--fixture", trial.rawValue]
         var child: NSRunningApplication?, error: Error?
         NSWorkspace.shared.openApplication(at: url, configuration: config) { child = $0; error = $1 }
         let deadline = nowForLab() + 5
-        var fields = Set<String>(), watching = false
+        var fields = Set<String>(), watching = false, verified = false
+        var plain: AXUIElement?, started = 0.0
         while nowForLab() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
             if let error = error { throw error }
@@ -127,20 +168,32 @@ func runOfflineLab() throws {
                 continue
             }
             guard host.isFinishedLaunching, host.activationPolicy == .accessory else { continue }
-            if fields.count < 6 { fields = checkFixture(pid) }
-            if fields.count == 6 && !watching {
-                watching = clickMonitor.start(pid)
-                let click = Click(focus: Focus(pid: pid, node: nil), point: .zero, device: 1, time: 0)
+            if fields != required { fields = checkFixture(pid, &plain) }
+            if fields == required && !watching, let editor = plain {
+                let target = Focus(pid: pid, node: editor)
+                precondition(!clickMonitor.start(Focus(pid: getpid(), node: editor)))
+                watching = clickMonitor.start(target)
+                started = nowForLab()
+                lastStatus = ""
+                let click = Click(focus: target, point: .zero, device: 1, time: 0)
                 pendingReturn = PendingReturn(first: click, click: click, token: generation, released: 0)
+            }
+            if watching && !verified && nowForLab() - started > 0.45 {
+                switch trial {
+                case .unrelated: verified = pendingReturn != nil && lastStatus.isEmpty
+                case .focus: verified = pendingReturn == nil && lastStatus.contains("焦点已变化")
+                case .edit, .composition: verified = pendingReturn == nil && lastStatus.contains("输入内容或组字")
+                }
+                cancelClicks()
             }
         }
         guard let host = child, host.isTerminated, added.contains(host.processIdentifier),
-              removed.contains(host.processIdentifier), watching, pendingReturn == nil,
-              fields == ["caret", "selection", "composition", "read-only", "secure", "same-editor"] else {
+              removed.contains(host.processIdentifier), watching, verified, pendingReturn == nil,
+              fields == required else {
             print("FAIL: fixture \(trial), fields=\(fields.sorted()), observing=\(watching), cancelled=\(pendingReturn == nil), added=\(added.count), removed=\(removed.count)")
             exit(1)
         }
-        print("PASS: offline accessory \(trial), launch/exit, one simulated Return at AX caret, selection/composition/read-only/secure blocked, same-editor hits, focus cancellation")
+        print("PASS: offline accessory \(trial), non-key panel, one simulated Return at AX caret, selection/composition/read-only/secure/window-only blocked, same-editor hits, observer verified")
     }
 }
 
