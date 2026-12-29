@@ -5,6 +5,7 @@ import Cocoa
 enum AXMetadata {
     static let markedKey=NSAccessibility.Attribute.textInputMarkedRangeAttribute.rawValue
     static let selectionKey="AXSelectedTextRange"
+    static let selectionsKey="AXSelectedTextRanges"
     static let legacyMarkedKey="AXMarkedTextRange"
     typealias Values=[String:CFTypeRef]
 
@@ -29,6 +30,9 @@ enum AXMetadata {
         if status == .success,let array=values as? [AnyObject] {return decode(keys,array)}
         guard status == .notImplemented || status == .attributeUnsupported else{return nil}
         // Some providers expose only the individual attribute API.
+        return individual(node,keys)
+    }
+    private static func individual(_ node:AXUIElement,_ keys:[String])->Values? {
         var result=Values()
         for key in keys {
             var value:CFTypeRef?
@@ -37,6 +41,22 @@ enum AXMetadata {
             else if status != .attributeUnsupported && status != .noValue {return nil}
         }
         return result
+    }
+    // A provider can omit a range in a successful batch, yet answer an
+    // individual request. Missing data, malformed values and timeouts never
+    // mean that there is no selection or composition.
+    static func inputRanges(_ node:AXUIElement)->Values? {
+        let keys=[selectionKey,selectionsKey,markedKey,legacyMarkedKey]
+        guard let values=read(node,keys) else{return nil}
+        return completeRanges(values){individual(node,$0)}
+    }
+    private static func completeRanges(_ values:Values,_ fetch:([String])->Values?)->Values? {
+        var missing=[String]()
+        if values[selectionKey]==nil && values[selectionsKey]==nil {missing += [selectionKey,selectionsKey]}
+        if values[markedKey]==nil && values[legacyMarkedKey]==nil {missing += [markedKey,legacyMarkedKey]}
+        guard !missing.isEmpty else{return values}
+        guard let extra=fetch(missing) else{return nil}
+        return values.merging(extra){first,_ in first}
     }
     static func range(_ value:CFTypeRef?,marked:Bool=false)->CFRange? {
         guard let value=value,CFGetTypeID(value)==AXValueGetTypeID() else{return nil}
@@ -55,6 +75,14 @@ enum AXMetadata {
             length=max(length,r.length)
         }
         return length
+    }
+    static func selectionLength(_ values:Values)->Int? {
+        let single=range(values[selectionKey])
+        if values[selectionKey] != nil && single==nil {return nil}
+        guard let many=values[selectionsKey] else{return single?.length}
+        guard let list=many as? [AnyObject],list.count==1,let only=range(list[0]) else{return nil}
+        if let r=single,r.location != only.location || r.length != only.length {return nil}
+        return only.length
     }
 
     static func check(){
@@ -77,6 +105,18 @@ enum AXMetadata {
         precondition(decode(keys,[empty,empty])==nil && range(NSNumber(value:0))==nil)
         precondition(range(rangeValue(-1,0))==nil && range(rangeValue(0,-1))==nil)
         precondition(range(rangeValue(NSNotFound,0))==nil && range(rangeValue(NSNotFound,0),marked:true)?.length==0)
+        let partial:Values=[selectionsKey:[empty] as NSArray]
+        let filled=completeRanges(partial){missing in
+            precondition(missing == [markedKey,legacyMarkedKey])
+            return [markedKey:empty]
+        }!
+        precondition(selectionLength(filled)==0 && markedLength(filled)==0)
+        precondition(completeRanges(partial){_ in nil} == nil)
+        precondition(markedLength(completeRanges(partial){_ in [:]}!) == nil)
+        precondition(selectionLength([selectionKey:empty,selectionsKey:[busy] as NSArray]) == nil)
+        precondition(selectionLength([selectionsKey:[empty,empty] as NSArray]) == nil)
+        precondition(selectionLength([selectionKey:empty,selectionsKey:[empty] as NSArray])==0)
+        precondition(selectionLength([selectionsKey:[busy] as NSArray])==1)
         print("PASS: AX batch partial errors, missing/invalid ranges, native and legacy composition states")
     }
 }

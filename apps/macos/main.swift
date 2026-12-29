@@ -115,10 +115,13 @@ func editable(_ el:AXUIElement)->Bool {
     let sub=values["AXSubrole"] as? String ?? ""
     let enabled=(values["AXEnabled"] as? Bool) != false && (values["AXReadOnly"] as? Bool) != true
     guard permits(role,sub,enabled,true) else{return false}
-    let declared=values["AXEditable"] as? Bool
-    let selfEditable=asNode(values["AXEditableAncestor"]).map{CFEqual($0,el)} ?? false
-    let rich=role=="AXWebArea" || role=="AXGroup"
-    return declared ?? (selfEditable || (!rich && (writable(el,"AXValue") || writable(el,"AXSelectedText"))))
+    if let declared=values["AXEditable"] as? Bool {return declared}
+    // Electron may name a read-only text field as its own editable ancestor.
+    // A settable selection range only proves that the user can select text.
+    if role=="AXWebArea" || role=="AXGroup" {
+        guard let ancestor=asNode(values["AXEditableAncestor"]),CFEqual(ancestor,el) else{return false}
+    }
+    return writable(el,"AXValue") || writable(el,"AXSelectedText")
 }
 // Mouse gating operates on Quartz button 2. IOHID usage 3 still drives voice.
 var protect = testing || prefs.bool(forKey:"guardCaret")
@@ -462,19 +465,25 @@ func cancelClicks(){
 func clickDown(_ device:UInt32){
     if pendingReturn != nil {cancelClicks()}
     press=nil
-    guard device != 0,doubleEnabled,began>=blockedUntil,let focus=currentFocus() else {cancelClicks();return}
+    guard doubleEnabled,began>=blockedUntil else {cancelClicks();return}
+    guard device != 0 else {lastStatus="双击不可用：无法确认鼠标";cancelClicks();return}
+    guard let focus=currentFocus() else {lastStatus="双击不可用：无法确认输入焦点";cancelClicks();return}
     press=Click(focus:focus,point:downPoint,device:device,time:began)
 }
-func returnBlockReason(_ target:Focus)->String? {
-    if testing {return simEditable && permitsReturn(simSelection,simMarked) ? nil : "未发送"}
-    guard let el=target.node,target.same(focusedElement(target.pid)),editable(el) else{return "未发送：无法确认可编辑"}
-    let keys=[AXMetadata.selectionKey,AXMetadata.markedKey,AXMetadata.legacyMarkedKey]
-    guard let values=AXMetadata.read(el,keys) else{return "未发送：无法确认选区或组字"}
-    let selected=AXMetadata.range(values[AXMetadata.selectionKey])?.length
+func editorBlockReason(_ el:AXUIElement)->String? {
+    guard editable(el) else{return "未发送：无法确认可编辑文本框"}
+    guard let values=AXMetadata.inputRanges(el) else{return "未发送：无法读取选区或组字状态"}
+    let selected=AXMetadata.selectionLength(values)
     let marked=AXMetadata.markedLength(values)
     if let m=marked,m>0 {return "未发送：输入法组字中"}
     if let s=selected,s>0 {return "未发送：存在选中文字"}
-    return permitsReturn(selected,marked) ? nil : "未发送：无法确认选区或组字"
+    guard let selection=selected else{return "未发送：无法确认单一插入点"}
+    return permitsReturn(selection,marked) ? nil : "未发送：无法确认输入法组字状态"
+}
+func returnBlockReason(_ target:Focus)->String? {
+    if testing {return simEditable && permitsReturn(simSelection,simMarked) ? nil : "未发送"}
+    guard let el=target.node,target.same(focusedElement(target.pid)) else{return "未发送：输入焦点已变化"}
+    return editorBlockReason(el)
 }
 func returnStillValid(_ request:PendingReturn)->Bool {
     running && !paused && doubleEnabled && generation==request.token && pendingReturn?.token==request.token &&
@@ -489,7 +498,9 @@ func completeReturn(_ request:PendingReturn,_ reason:String?){
     let focus=request.click.focus
     if !testing {
         guard AccessState.read().ready,let devices=IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice>,
-              devices.contains(where:{IOHIDDeviceGetService($0)==request.click.device}) else{return}
+              devices.contains(where:{IOHIDDeviceGetService($0)==request.click.device}) else{
+            lastStatus="未发送：请检查权限和鼠标连接";return
+        }
     }
     guard let down=CGEvent(keyboardEventSource:nil,virtualKey:36,keyDown:true),let up=CGEvent(keyboardEventSource:nil,virtualKey:36,keyDown:false) else {return}
     down.flags=[];up.flags=[]
@@ -516,7 +527,9 @@ func clickUp(){
     let interval=testing ? 0.4 : min(0.5,max(0.25,NSEvent.doubleClickInterval))
     guard let previous=first,current.device==previous.device,current.time-previous.time<=interval,
           current.focus.same(previous.focus),near(previous.point,current.point) else {
-        guard testing || clickMonitor.start(current.focus.pid) else {cancelClicks();return}
+        guard testing || clickMonitor.start(current.focus.pid) else {
+            lastStatus="双击不可用：无法监听焦点变化";cancelClicks();return
+        }
         first=current
         let token=generation
         if !testing {
