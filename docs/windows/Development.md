@@ -6,7 +6,7 @@
 .\apps\windows\build.ps1 -Test -DesktopTest -Isolated
 ```
 
-`-Test` 运行共享手势场景和 Windows 专项检查。`-DesktopTest` 只编译 Lab 和 Pipeline，离线测试结果见[验证与回退记录](TestReport-1.1.0.md)。需要观察器时运行 `.\apps\windows\build.ps1 -Observer`。
+`-Test` 运行共享手势场景和 Windows 专项检查。`-DesktopTest` 只编译 Lab 和 Pipeline，需在交互桌面依次运行它们做离线验收。见[开发版验证记录](GestureReliability.md)和 [1.1.0 发布记录](TestReport-1.1.0.md)。需要观察器时运行 `.\apps\windows\build.ps1 -Observer -Isolated`。
 
 `-Isolated` 将输出放在 `apps\windows\build\isolated`。如果该目录已被运行中的程序占用，使用独立源码目录构建。不要强制结束现有实例。
 
