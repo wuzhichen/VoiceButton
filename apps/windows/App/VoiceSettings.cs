@@ -82,7 +82,7 @@ internal sealed class VoiceSettings:Form,IMessageFilter {
         };
         Deactivate+=(o,e)=>{StopRecord();StopTrial();};
         FormClosed+=(o,e)=>{StopRecord();StopTrial();clock.Dispose();sample.Clear();sample.ClearUndo();};
-        Shown+=(o,e)=>{sample.Focus();clock.Start();};
+        Shown+=(o,e)=>sample.Focus();
         Scan(initial);ResumeLayout(true);
     }
     void Scan(uint id){
@@ -134,11 +134,11 @@ internal sealed class VoiceSettings:Form,IMessageFilter {
         if(trying||N.Busy(0)||!N.DefaultDesktop()){feedback.Text="请先松开其他按键。";return;}
         recorder=new Recorder();deadline=N.Now+8000;record.Text="取消录制";EnableChoice();
         feedback.Text="按下并松开一组快捷键。支持左右修饰键、F1–F20 和组合键。Esc 取消，8 秒后自动停止。";
-        Application.AddMessageFilter(this);
+        Application.AddMessageFilter(this);clock.Start();
     }
     void StopRecord(){
         if(recorder==null)return;
-        Application.RemoveMessageFilter(this);recorder=null;record.Text="录制快捷键";EnableChoice();
+        Application.RemoveMessageFilter(this);recorder=null;clock.Stop();record.Text="录制快捷键";EnableChoice();
     }
     public bool PreFilterMessage(ref Message msg){
         if(recorder==null||N.GetForegroundWindow()!=Handle||Control.FromChildHandle(msg.HWnd)==null||Control.FromChildHandle(msg.HWnd).FindForm()!=this)return false;
@@ -154,10 +154,10 @@ internal sealed class VoiceSettings:Form,IMessageFilter {
         if(trying||!trial.Enabled||!sample.Focus()||sample.Composing||!begin(Choice,sample)){
             feedback.Text="测试未启动。请恢复手势、确认本地焦点并松开其他按键。";return;
         }
-        trying=true;deadline=N.Now+15000;trial.Capture=true;feedback.Text="测试中："+Choice+" 已按下。松开鼠标结束。";
+        trying=true;deadline=N.Now+15000;clock.Start();trial.Capture=true;feedback.Text="测试中："+Choice+" 已按下。松开鼠标结束。";
     }
     void StopTrial(){
-        if(!trying)return;trying=false;
+        if(!trying)return;trying=false;clock.Stop();
         feedback.Text=end()?"测试键已释放。若文字正确出现，请点击保存。":"测试已中断，请检查托盘状态。";
     }
 }

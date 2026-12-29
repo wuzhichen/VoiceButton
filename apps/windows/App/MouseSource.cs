@@ -20,7 +20,9 @@ internal sealed class Matcher {
     public Signal Next(long now,bool release){
         raw.RemoveAll(r=>now-r.At>110);
         if(edges.Count==0)return null;var e=edges.Peek();
-        if(e.Device>0)return edges.Dequeue();
+        // Motion and interruptions follow the press even while that press
+        // awaits a Raw Input identity. They must never consume a raw packet.
+        if(e.Device>0||(e.Type!=SignalType.Down&&e.Type!=SignalType.Up))return edges.Dequeue();
         int idx=-1;bool amb=false;for(int i=0;i<raw.Count;i++){var r=raw[i];if(r.Down!=e.Down||Math.Abs(e.At-r.At)>35||e.Generation!=r.Generation)continue;
             if(idx>=0&&raw[idx].Device!=r.Device)amb=true;idx=i;}
         if(idx<0&&now-e.At<28&&(!release||e.Down))return null;

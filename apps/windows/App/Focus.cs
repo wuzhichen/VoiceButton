@@ -132,7 +132,7 @@ internal sealed class View {
 }
 // Never read Value, Name, document text or clipboard data. All provider calls run on one MTA worker.
 internal sealed class Probe:IDisposable {
-    internal const int ActivePollMs=160,IdlePollMs=800,IdleThresholdMs=2500;
+    internal const int ActivePollMs=160,ReadyIdleMs=220,IdlePollMs=800,IdleThresholdMs=2500;
     static readonly string SelfName=Process.GetCurrentProcess().ProcessName;
     readonly AutoResetEvent wake=new AutoResetEvent(false);readonly Thread worker;
     readonly ProcCache procs=new ProcCache();
@@ -140,17 +140,17 @@ internal sealed class Probe:IDisposable {
     public IntPtr Practice;public volatile bool PracticeIme;
     public bool Suspended {
         get{return suspended;}
-        set{if(suspended!=value){suspended=value;if(!value)Changed();}}
+        set{if(suspended!=value){suspended=value;if(value)wake.Set();else Changed();}}
     }
     public long Revision{get{return Interlocked.Read(ref revision);}}
     public View Latest{get{return last;}}
     void MarkActive(){Interlocked.Exchange(ref activeUntil,N.Now+IdleThresholdMs);}
-    public int Request(){MarkActive();int i=Interlocked.Increment(ref request);wake.Set();return i;}
+    public int Request(){MarkActive();int i=Interlocked.Increment(ref request);if(!suspended)wake.Set();return i;}
     public void Changed(){Interlocked.Increment(ref revision);Request();}
     public void WakeIfStale(long now){
         if(suspended)return;
         var v=last;
-        if(now>=v.Start&&now-v.Start<220)return;
+        if(now>=v.Start&&now-v.Start<ReadyIdleMs)return;
         long prev=Interlocked.Read(ref lastWake);
         if(now-prev<ActivePollMs)return;
         if(Interlocked.CompareExchange(ref lastWake,now,prev)==prev)Request();
@@ -160,20 +160,42 @@ internal sealed class Probe:IDisposable {
     public void ClearIme(){Interlocked.Exchange(ref ime,0);}
     public Probe(){MarkActive();worker=new Thread(Run){IsBackground=true,Name="VoiceButton.Focus"};worker.SetApartmentState(ApartmentState.MTA);worker.Start();}
     public void Dispose(){quit=true;wake.Set();}
-    internal static int PollInterval(uint nowTick,uint lastInputTick,long nowMs,long activeUntilMs){
-        if(nowMs<activeUntilMs||lastInputTick==0)return ActivePollMs;
-        return unchecked(nowTick-lastInputTick)>IdleThresholdMs?IdlePollMs:ActivePollMs;
+    // Freshness is measured from the start of Inspect, not when it returned.
+    // Leave room for the next provider call and scheduler jitter. Never extend
+    // a stale result or wait for UIA on the hook thread.
+    internal static int PollInterval(uint nowTick,uint lastInputTick,long nowMs,long activeUntilMs,View view){
+        bool idle=nowMs>=activeUntilMs&&lastInputTick!=0&&unchecked(nowTick-lastInputTick)>IdleThresholdMs;
+        if(!view.T.Valid||!view.T.Voice)return idle?IdlePollMs:ActivePollMs;
+        long cost=Math.Max(0,nowMs-view.Start);
+        long period=Math.Min(idle?ReadyIdleMs:ActivePollMs,Rules.FreshMs-cost-20);
+        return (int)Math.Max(20,period-cost);
     }
-    void Run(){while(!quit){
+    static CacheRequest FocusProperties(){
+        var request=new CacheRequest{TreeScope=TreeScope.Element,TreeFilter=Automation.RawViewCondition};
+        request.Add(AutomationElement.ProcessIdProperty);
+        request.Add(AutomationElement.ControlTypeProperty);
+        request.Add(AutomationElement.HasKeyboardFocusProperty);
+        request.Add(AutomationElement.IsEnabledProperty);
+        request.Add(AutomationElement.IsPasswordProperty);
+        request.Add(AutomationElement.IsKeyboardFocusableProperty);
+        request.Add(AutomationElement.BoundingRectangleProperty);
+        return request;
+    }
+    void Run(){CacheRequest properties=null;while(!quit){
         if(suspended){
             if(last.T.Valid)last=new View{Start=N.Now,Pass=Interlocked.CompareExchange(ref request,0,0),Why="手势已暂停"};
-            wake.WaitOne(1000);continue;
+            wake.WaitOne();continue;
         }
         int pass=Interlocked.CompareExchange(ref request,0,0);var v=new View{Start=N.Now,Pass=pass};
-        try {Inspect(v);}catch {v.T.Valid=false;v.Why="无法确认控件，原样放行";}
-        if(!quit)last=v;
+        try {
+            if(properties==null)properties=FocusProperties();
+            Inspect(v,properties);
+        }catch {v.T.Valid=false;v.Why="无法确认控件，原样放行";}
+        if(quit)break;
+        if(suspended)continue;
+        last=v;
         if(Interlocked.CompareExchange(ref request,0,0)!=pass)continue;
-        wake.WaitOne(PollInterval(unchecked((uint)Environment.TickCount),Access.LastInput(),N.Now,Interlocked.Read(ref activeUntil)));
+        wake.WaitOne(PollInterval(unchecked((uint)Environment.TickCount),Access.LastInput(),N.Now,Interlocked.Read(ref activeUntil),v));
     }wake.Dispose();}
     static bool NativeEdit(string c){return c=="Edit"||c.StartsWith("RichEdit",StringComparison.OrdinalIgnoreCase)||c.StartsWith("WindowsForms10.EDIT.",StringComparison.OrdinalIgnoreCase);}
     static bool FileRole(ControlType role){return role==ControlType.List||role==ControlType.ListItem||role==ControlType.DataGrid||role==ControlType.DataItem||role==ControlType.Tree||role==ControlType.TreeItem||role==ControlType.Table;}
@@ -230,7 +252,7 @@ internal sealed class Probe:IDisposable {
         t.Shell=WebPanel(role,t.Edit);t.Edit=false;t.Selection=true;
         t.Id="webview:"+pid+":"+t.Id;
     }
-    void Inspect(View v){
+    void Inspect(View v,CacheRequest properties){
         var t=v.T;t.Revision=Revision;t.Window=N.GetForegroundWindow();t.Layout=InputSource.Current(t.Window);if(t.Window==IntPtr.Zero||!N.DefaultDesktop())return;
         t.Focus=N.Focus(t.Window,out t.Pid);if(t.Focus==IntPtr.Zero||!N.IsWindowEnabled(t.Focus))return;
         bool local=t.Pid==N.Self;if(local&&t.Focus!=Practice){v.Why="本程序非练习区";return;}
@@ -245,8 +267,12 @@ internal sealed class Probe:IDisposable {
         bool explorer=proc.Equals("explorer",StringComparison.OrdinalIgnoreCase);
         bool native=NativeEdit(fc);int style=native?N.GetWindowLong(t.Focus,-16):0;
         if((style&0x20)!=0){v.Why="密码框，原样放行";return;}
-        AutomationElement e=AutomationElement.FocusedElement;if(e==null)return;
-        var a=e.Current;if(!a.IsEnabled||a.IsPassword){v.Why="非活动或敏感控件";return;}
+        // One fresh batch per inspection. Query selection and read-only
+        // patterns separately, without fetching Value, Name or document text.
+        AutomationElement e;
+        using(properties.Activate()){e=AutomationElement.FocusedElement;}
+        if(e==null)return;
+        var a=e.Cached;if(!a.IsEnabled||a.IsPassword){v.Why="非活动或敏感控件";return;}
         var role=a.ControlType; bool textRole=role==ControlType.Edit||role==ControlType.Document;
         bool embedded=a.ProcessId!=t.Pid;
         if(embedded&&(!a.HasKeyboardFocus||!EmbeddedBrowser(e,t.Window,t.Focus,a.ProcessId,procs,v.Start))){

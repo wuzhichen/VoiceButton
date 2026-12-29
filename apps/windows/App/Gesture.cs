@@ -23,6 +23,10 @@ internal sealed class Gesture {
     public bool Active {get{return press!=null;}} public bool Speaking {get{return speaking;}}
     public int Device {get{return press!=null?press.Device:first!=null?first.Device:send!=null?send.Device:0;}}
     public bool Pending {get{return Active||first!=null||send!=null;}}
+    public bool NeedsTarget(long t){
+        return press!=null&&!longPress&&t-press.At>=Hold ||
+            first!=null&&!Active&&t-first.At>DoubleMs || send!=null&&t>=dispatchAt;
+    }
     public Gesture(IEffects effects){fx=effects;}
     void CancelFirst(){first=null;second=false;}
     void Disarm(){Ticket++;send=null;fx.Invalidate();}
@@ -63,12 +67,18 @@ internal sealed class Gesture {
 }
 internal enum Settle { Wait,Copy,Manual,Close }
 internal static class Rules {
+    internal const int QuietMs=650,MinAfterUpMs=850,SettleTimeoutMs=8000;
+    public static long CheckAt(long released,long changed){
+        return Math.Min(released+SettleTimeoutMs,Math.Max(released+MinAfterUpMs,changed+QuietMs));
+    }
     public static Settle Finish(bool text,bool marked,long quiet,long elapsed,uint initial,uint current){
-        if(text&&!marked&&quiet>=650&&elapsed>=850)return initial!=0&&initial==current?Settle.Copy:Settle.Manual;
-        if(elapsed>=8000)return text||marked?Settle.Manual:Settle.Close;
+        if(text&&!marked&&quiet>=QuietMs&&elapsed>=MinAfterUpMs&&elapsed-quiet<=SettleTimeoutMs-QuietMs)
+            return initial!=0&&initial==current?Settle.Copy:Settle.Manual;
+        if(elapsed>=SettleTimeoutMs)return text||marked?Settle.Manual:Settle.Close;
         return Settle.Wait;
     }
-    public static bool Fresh(long now,long start){return now>=start&&now-start<=300;}
+    internal const int FreshMs=300;
+    public static bool Fresh(long now,long start){return now>=start&&now-start<=FreshMs;}
     public static bool Writable(bool enabled,bool focused,bool password,bool textRole,bool? readOnly,bool? textReadOnly){
         return enabled&&focused&&!password&&textRole&&readOnly!=true&&textReadOnly!=true&&(readOnly==false||textReadOnly==false);
     }

@@ -29,10 +29,16 @@ internal class Tests:IEffects {
     static void Check(string name,bool ok){if(!ok){fail++;Log("FAIL  "+name);}else{extra++;Log("PASS  "+name);}}
     static bool Flag(Map d,string k,bool fallback){return d.ContainsKey(k)?(bool)d[k]:fallback;}
     static int Num(object n){return Convert.ToInt32(n);}
-    void Advance(long to){Require(to>=time,"non-monotonic");while(time<to){time=Math.Min(to,time+5);g.Tick(time,p,f);}}
+    void Advance(long to){
+        Require(to>=time,"non-monotonic");
+        while(time<to){
+            time=Math.Min(to,time+5);
+            if(g.NeedsTarget(time))g.Tick(time,p,f);else if(!g.Speaking)g.Move(p);
+        }
+    }
     void Start(Map cfg){sink=new LocalEdit();var _=sink.Handle;
         bool password=Flag(cfg,"password",false);g=new Gesture(this){AllowDouble=Flag(cfg,"doubleEnabled",true)};
-        f=new Target{Id="editor-A",Window=(IntPtr)1,Focus=(IntPtr)2,Hit=(IntPtr)2,Pid=9,Layout=123,Selection=false,Valid=!password,Voice=!password,OverEditor=true,Edit=Flag(cfg,"editable",true),Busy=Flag(cfg,"physicalAlt",false)};}
+        f=new Target{Id="editor-A",Window=(IntPtr)1,Focus=(IntPtr)2,Hit=(IntPtr)2,Pid=9,Layout=123,Selection=Flag(cfg,"selection",false),Compose=Flag(cfg,"composing",false),Valid=!password,Voice=!password,OverEditor=true,Edit=Flag(cfg,"editable",true),Busy=Flag(cfg,"physicalAlt",false)};}
     void Run(Map data,Map defs){var init=data.ContainsKey("initial")?(Map)data["initial"]:new Map();Start(init);
         g.Hold=Num(defs["holdMs"]);g.DoubleMs=Num(defs["doubleMs"]);
         foreach(object[] ev in (object[])data["events"]){Advance(Num(ev[0]));string type=(string)ev[1];object arg=ev.Length>2?ev[2]:null;int dev=arg!=null&&arg.ToString()=="B"?2:1;
@@ -51,6 +57,28 @@ internal class Tests:IEffects {
         if(data.ContainsKey("notReleasedBeforeMs"))Require(releaseAt>=Num(data["notReleasedBeforeMs"]),"early release");
         if(data.ContainsKey("releasedByMs"))Require(releaseAt>=0&&releaseAt<=Num(data["releasedByMs"]),"late release");}
     static Signal Sig(SignalType t,long at,int dev){return new Signal{Type=t,At=at,Device=dev};}
+    static void CheckOrderedPress(bool passthrough,SignalType interruption){
+        var t=new Tests();t.Start(new Map());
+        try{
+            var batch=new Matcher();
+            batch.Add(new Signal{Type=SignalType.Down,Device=passthrough?5:0,Passthrough=passthrough});
+            batch.Add(new Signal{Type=interruption,Point=new Point(30,0),At=9});
+            if(!passthrough){
+                Check("motion waits behind unidentified press "+interruption,batch.Next(9,false)==null);
+                batch.Add(Sig(SignalType.RawDown,18,5));
+            }
+            batch.Add(Sig(SignalType.Move,70,0));
+            var down=batch.Next(70,false);
+            t.g.Down(down.At,down.Point,down.Device,t.f.Copy(),10,down.Passthrough);
+            var mid=batch.Next(70,false);
+            if(mid.Type==SignalType.Move)t.g.Move(mid.Point);else t.g.Interfere();
+            t.g.Move(batch.Next(70,false).Point);
+            t.Advance(210);t.g.Up(210,t.p,5,t.f.Copy());
+            Check("ordered batch "+interruption+" passthrough="+passthrough,
+                down.Type==SignalType.Down&&down.Device==5&&mid.Type==interruption&&!batch.Pending&&
+                !t.g.Pending&&t.pressed==0&&t.released==0&&t.pairs==0&&t.sink.Downs==0);
+        }finally{t.sink.Dispose();}
+    }
     static void Extra(string dir){
         Check("x64 INPUT / RAWINPUT / header / mouse hook layout",N.Size==40&&Marshal.SizeOf(typeof(N.Raw))==48&&N.HeadSize==24&&Marshal.SizeOf(typeof(N.MouseLL))==32);
         using(var popup=new ContextMenuStrip{Font=new Font("Microsoft YaHei UI",9.5f)}){
@@ -118,12 +146,23 @@ internal class Tests:IEffects {
         bool highPrivShortCircuit=!ord&&pname==""&&nameCalls==2;
         for(int pid=100;pid<180;pid++)cache.Lookup(pid,32000,out ord,out pname);
         Check("process metadata cache hit, TTL, short-circuit and cap",cacheHit&&ttlExpired&&highPrivShortCircuit&&cache.Count<=ProcCache.MaxEntries);
+        var cold=new View{Start=5000};
         Check("probe idle poll throttling and wraparound",
-            Probe.PollInterval(1000,900,5000,0)==Probe.ActivePollMs&&
-            Probe.PollInterval(4000,1000,5000,0)==Probe.IdlePollMs&&
-            Probe.PollInterval(4000,1000,5000,6000)==Probe.ActivePollMs&&
-            Probe.PollInterval(4000,0,5000,0)==Probe.ActivePollMs&&
-            Probe.PollInterval(0x00000100u,0xFFFFFF00u,5000,0)==Probe.ActivePollMs);
+            Probe.PollInterval(1000,900,5000,0,cold)==Probe.ActivePollMs&&
+            Probe.PollInterval(4000,1000,5000,0,cold)==Probe.IdlePollMs&&
+            Probe.PollInterval(4000,1000,5000,6000,cold)==Probe.ActivePollMs&&
+            Probe.PollInterval(4000,0,5000,0,cold)==Probe.ActivePollMs&&
+            Probe.PollInterval(0x00000100u,0xFFFFFF00u,5000,0,cold)==Probe.ActivePollMs);
+        foreach(int cost in new[]{0,20,80,120}){
+            var idleView=new View{Start=5000,T=new Target{Valid=true,Voice=true}};
+            int wait=Probe.PollInterval(4000,1000,5000+cost,0,idleView);
+            bool fresh=wait>=20&&wait<=Probe.ReadyIdleMs;
+            for(int age=0;age<800;age++){
+                long lastStart=idleView.Start+age/(wait+cost)*(wait+cost);
+                fresh&=Rules.Fresh(5000+cost+age,lastStart);
+            }
+            Check("idle first press stays fresh for 800 phases, provider ms "+cost,fresh);
+        }
         bool glyphs=true;
         foreach(var color in new[]{Color.White,Color.Black})
         for(int i=-3;i<10;i++)using(var icon=StatusArt.Glyph(i,color))glyphs&=icon.Width==40&&icon.Height==40;
@@ -220,10 +259,16 @@ internal class Tests:IEffects {
             }
         }
         Check("clipboard delay",Rules.Finish(true,false,699,849,1,1)==Settle.Wait&&Rules.Finish(true,false,649,851,1,1)==Settle.Wait);
+        Check("settle uses last edit, release and absolute timeout",Rules.CheckAt(1000,500)==1850&&
+            Rules.CheckAt(1000,1500)==2150&&Rules.CheckAt(1000,8500)==9000&&
+            Rules.Finish(true,false,670,8200,1,1)==Settle.Manual);
         Check("late text + stable",Rules.Finish(true,false,650,850,1,1)==Settle.Copy);
         Check("empty cancel",Rules.Finish(false,false,9000,8000,1,1)==Settle.Close);
         Check("clipboard collision",Rules.Finish(true,false,1000,900,1,2)==Settle.Manual&&Rules.Finish(true,false,1000,900,0,0)==Settle.Manual);
         Check("marked composition",Rules.Finish(true,true,2000,1200,1,1)==Settle.Wait&&Rules.Finish(true,true,8000,8000,1,1)==Settle.Manual);
+        foreach(bool passthrough in new[]{false,true})
+            foreach(var interruption in new[]{SignalType.Move,SignalType.Interfered,SignalType.Ime})
+                CheckOrderedPress(passthrough,interruption);
         var match=new Matcher();match.Add(Sig(SignalType.RawDown,1,7));match.Add(Sig(SignalType.Down,3,0));Check("raw before hook",match.Next(3,false).Device==7&&!match.Pending);
         match.Add(Sig(SignalType.Up,9,0));match.Add(Sig(SignalType.RawUp,11,7));Check("hook before raw",match.Next(12,false).Device==7);
         match.Add(Sig(SignalType.Down,20,0));Check("raw missing -> no identity",match.Next(25,false)==null&&match.Next(51,false).Device==0);
@@ -278,7 +323,9 @@ internal class Tests:IEffects {
         var moveWhileSpeaking=new Tests();moveWhileSpeaking.Start(new Map());
         try{
             moveWhileSpeaking.g.Down(0,moveWhileSpeaking.p,1,moveWhileSpeaking.f.Copy(),10,true);
+            Check("probe only at hold threshold",!moveWhileSpeaking.g.NeedsTarget(179)&&moveWhileSpeaking.g.NeedsTarget(180));
             moveWhileSpeaking.Advance(200);
+            Check("no gesture probe while speaking",moveWhileSpeaking.g.Speaking&&!moveWhileSpeaking.g.NeedsTarget(200));
             bool started=moveWhileSpeaking.held&&moveWhileSpeaking.pressed==1&&moveWhileSpeaking.g.Speaking;
             moveWhileSpeaking.p=new Point(60,40);moveWhileSpeaking.g.Move(moveWhileSpeaking.p);
             moveWhileSpeaking.Advance(400);
@@ -339,6 +386,7 @@ internal class Tests:IEffects {
     [STAThread] static int Main(string[] args){Application.EnableVisualStyles();var json=(Map)new JavaScriptSerializer().DeserializeObject(File.ReadAllText(args[0]));
         foreach(Map data in (object[])json["cases"]){Tests t=new Tests();try{t.Run(data,(Map)json["defaults"]);pass++;Log("PASS  "+data["id"]+" "+data["name"]+"   down/up/enter="+t.pressed+"/"+t.released+"/"+t.pairs+" clicks="+t.sink.Ups+" release="+t.releaseAt);}
             catch(Exception ex){fail++;Log("FAIL  "+data["id"]+" "+ex.Message);}finally{if(t.sink!=null)t.sink.Dispose();}}
-        Extra(args[1]);Log("Vectors: "+pass+"/20; extra: "+extra+" passed; failures: "+fail);File.WriteAllLines(Path.Combine(args[1],"results.txt"),log);return pass==20&&fail==0?0:1;}
+        int total=((object[])json["cases"]).Length;
+        Extra(args[1]);Log("Vectors: "+pass+"/"+total+"; extra: "+extra+" passed; failures: "+fail);File.WriteAllLines(Path.Combine(args[1],"results.txt"),log);return total>=36&&pass==total&&fail==0?0:1;}
 }
 }

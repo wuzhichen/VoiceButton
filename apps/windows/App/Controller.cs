@@ -22,12 +22,12 @@ internal sealed class Sink:NativeWindow,IDisposable {
 internal sealed partial class Controller:ApplicationContext,IEffects {
     readonly Settings cfg;readonly Metrics m=new Metrics();readonly Probe probe;readonly Sink sink;readonly Gesture gesture;readonly Matcher matcher=new Matcher();readonly Output output;
     readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer(); MouseSource source;Capture panel,parked;Diagnostics diag;bool paused,locked,asleep,exiting,resetting;
-    string last="等待操作",gestureApp=null; long lastCheck,releaseRetry,verifyBy,recentUp;uint lastInput;int pass;Stroke verify;long ticket;IntPtr speakingWindow,speakingFocus;
+    string last="等待操作",gestureApp=null; long releaseRetry,verifyBy,recentUp;uint lastInput;int pass;Stroke verify;long ticket;IntPtr speakingWindow,speakingFocus;
     Shortcut activeChord;
     uint originalLayout,heldLayout;
     IntPtr originalWindow;
     bool testing,retrying,themeHooked;
-    Shortcut CurrentChord {get{return cfg.Routes.Resolve(InputSource.Current(N.GetForegroundWindow()));}}
+    Shortcut CurrentChord {get{return cfg.Routes.Resolve(cfg.Routes.Mode==Mapping.Follow?InputSource.Current(N.GetForegroundWindow()):0);}}
     int CurrentKey {get{var c=CurrentChord;return c==null?0:c.Primary;}}
     bool Online{get{return !paused&&!locked&&!asleep&&!exiting&&m.HookOk;}}
     public Controller(bool diagnostic){
@@ -54,7 +54,7 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
 #if LOCAL_PIPELINE
         return;
 #else
-        if(source==null||gesture.Active||gesture.Speaking||retrying||testing)return;
+        if(source==null||source.Captured!=0||matcher.Pending||!source.Queue.IsEmpty||gesture.Active||retrying||testing)return;
         bool pass=gestureApp!=null&&cfg.Button==3;
         if(source.Passthrough==pass)return;
         source.Passthrough=pass;
@@ -108,15 +108,19 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
         while(source.Queue.TryDequeue(out s)){
             if(s.Type==SignalType.Ready){Apply();continue;}
             if(s.Generation!=source.CurrentGeneration)continue;
-            if(s.Type==SignalType.Removed){if(retrying||testing||gesture.Active||matcher.Pending||gesture.Device==s.Device||verify!=null)Reset("设备断开，已重置",false);else matcher.Clear();continue;}
+            if(s.Type==SignalType.Removed){
+                if(s.Device==0||retrying||testing||gesture.Active||matcher.Pending||gesture.Device==s.Device||
+                   (verify!=null&&verify.Device==s.Device))Reset("设备断开，已重置",false);
+                else matcher.Clear();
+                continue;
+            }
             if(!Online)continue;
             if(s.Type==SignalType.Focus){
                 if(panel!=null){if(output.Owned!=0&&!panel.Ready)InterruptPanel("焦点已切换");continue;}
                 if(gesture.Speaking){if(!StillSpeakingHere())Reset("焦点已切换",false);}
                 else if(gesture.Pending||matcher.Pending||verify!=null)Reset("焦点切换，已撤销手势",false);continue;}
             if(s.Type==SignalType.Cancel){Reset("重叠按钮已取消",false);continue;}
-            if(s.Type==SignalType.Interfered||s.Type==SignalType.Ime){gesture.Interfere();continue;}
-            if(s.Type==SignalType.Move){gesture.Move(s.Point);continue;}
+            // Keep Move/IME/interference in the same FIFO as Down and Up.
             if(s.Type==SignalType.Down){probe.Request();verify=null;}
             if(s.Type==SignalType.Up){recentUp=s.At;lastInput=Access.LastInput();}
             matcher.Add(s);
@@ -142,8 +146,12 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
     }
     bool StillSpeakingHere(){int pid;return N.GetForegroundWindow()==speakingWindow&&N.Focus(speakingWindow,out pid)==speakingFocus;}
     void Pump(){if(exiting||resetting)return;long now=N.Now;
-        if(now>=nextTheme){Look.Refresh();LoadArt();RefreshGestureApp();RefreshTray();}
-        else SyncPassthrough();
+        // Never scan processes or rebuild tray art ahead of a queued release.
+        if(!gesture.Pending&&!matcher.Pending&&verify==null&&!testing&&!retrying&&panel==null&&
+           !output.Dirty&&source.Captured==0&&source.Queue.IsEmpty){
+            if(now>=nextTheme&&!locked&&!asleep){Look.Refresh();LoadArt();RefreshGestureApp();RefreshTray();}
+            else SyncPassthrough();
+        }
         if(output.Dirty&&!testing&&!retrying&&!gesture.Speaking&&now>=releaseRetry){releaseRetry=now+200;if(output.Release()){last="按键已释放";Apply();}}
         if(!gesture.Speaking&&!testing&&!retrying)source.Key=CurrentKey;
         if((gesture.Speaking||retrying)&&(!Online||!N.DefaultDesktop()))Reset("监听或桌面已中断",false);
@@ -160,18 +168,26 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
         if(Online){Signal s;
             while((s=matcher.Next(now,gesture.Speaking))!=null){
                 if(s.Generation!=source.CurrentGeneration)continue;
+                if(s.Type==SignalType.Move){gesture.Move(s.Point);continue;}
+                if(s.Type==SignalType.Interfered||s.Type==SignalType.Ime){gesture.Interfere();continue;}
                 if(s.Device>0)m.Matched++;
                 if(s.Down){if(now-s.At>350||!probe.Matches(s.Target)||N.Busy(CurrentKey)){Reset("等待过久或焦点变化",false);break;}
                     double dpi=N.GetDpiForWindow(s.Target.Window);gesture.Down(s.At,s.Point,s.Device,s.Target,Math.Max(10,dpi/9.6),s.Passthrough);}
                 else{int id=gesture.Speaking?gesture.Device:s.Device;
                     if(!gesture.Speaking&&id==0&&gesture.Device!=0){gesture.NoDouble();id=gesture.Device;}
-                    gesture.Up(s.At,s.Point,id,probe.Current(s.Point,CurrentKey));}
+                    // An active hold ends unconditionally. Release before any new probe.
+                    gesture.Up(s.At,s.Point,id,gesture.Speaking?null:probe.Current(s.Point,CurrentKey));}
             }
-            Point pt;if(N.GetCursorPos(out pt)){
+            Point pt;if((gesture.Pending||verify!=null)&&N.GetCursorPos(out pt)){
 #if LOCAL_PIPELINE
                 pt=center;
 #endif
-                if(gesture.Pending&&!matcher.Pending){var f=probe.Current(pt,CurrentKey);bool before=gesture.Speaking;gesture.Tick(now,pt,f);if(before!=gesture.Speaking)RefreshTray();}
+                if(gesture.Pending&&!matcher.Pending&&!gesture.Speaking){
+                    if(gesture.NeedsTarget(now)){
+                        gesture.Tick(now,pt,probe.Current(pt,CurrentKey));
+                        if(gesture.Speaking)RefreshTray();
+                    }else gesture.Move(pt);
+                }
                 if(verify!=null)TryReturn(pt,now);
             }else if(gesture.Pending||verify!=null)Reset("桌面不可访问",false);
             if(gesture.Speaking&&panel==null&&(!StillSpeakingHere()||!N.DefaultDesktop()))Reset("离开原输入位置",false);
@@ -193,11 +209,13 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
                         }else InterruptPanel("语音快捷键未启动");
                     }
                 }
-                if(panel!=null&&panel.Waiting&&now-lastCheck>=85){lastCheck=now;panel.Check();}
+                if(panel!=null&&panel.Waiting)panel.Check();
             }
         }
         ParkManual();
-        int ms=matcher.Pending||gesture.Pending||verify!=null?10:panel!=null||output.Dirty?80:175;if(timer.Interval!=ms)timer.Interval=ms;
+        int ms=matcher.Pending||gesture.Pending||verify!=null?10:panel!=null||output.Dirty?80:175;
+        if(panel!=null&&panel.Waiting)ms=panel.WaitInterval(N.Now);
+        if(timer.Interval!=ms)timer.Interval=ms;
     }
     public bool Begin(Stroke s){
         if(!Online||panel!=null||source.Captured==0||!probe.Matches(s.T)||N.Busy(CurrentKey)||probe.Composing(s.T.Focus)||!N.DefaultDesktop())return false;
