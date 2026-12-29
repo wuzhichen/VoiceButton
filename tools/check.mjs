@@ -12,7 +12,8 @@ const cs=name=>text('apps/windows/App/'+name+'.cs');
 const menu=cs('Program'), diag=cs('Diagnostics'), capture=cs('Capture'), engine=cs('Gesture'), config=cs('Settings');
 assert.equal(rules.product,ui.appName);
 assert.equal(cases.length,new Set(cases.map(c=>c.id)).size,'duplicate test id');
-assert.ok(cases.length>=20);
+assert.ok(cases.length>=36);
+for(let i=1;i<=36;i++)assert.ok(cases.some(c=>c.id==='G'+String(i).padStart(2,'0')),'missing baseline case '+i);
 for(const item of cases){
   assert.equal(item.counts.length,3,item.id);
   let clock=-1;
@@ -33,9 +34,12 @@ includes(config,'Hold='+defaults.holdMs+',Button='+rules.defaults.mouseButton);
 includes(engine,'dispatchAt=t+'+defaults.recheckMs);
 includes(engine,'coolUntil=t+'+defaults.cooldownMs);
 includes(engine,'tailUntil=t+'+rules.interaction.tailGuardMs);
-includes(engine,'quiet>='+rules.capture.quietMs);
-includes(engine,'elapsed>='+rules.capture.minAfterUpMs);
-includes(engine,'elapsed>='+rules.capture.settleTimeoutMs);
+// Resolve either literals or the named limits used by the capture scheduler.
+for(const [field,name,key] of [['quiet','QuietMs','quietMs'],['elapsed','MinAfterUpMs','minAfterUpMs'],['elapsed','SettleTimeoutMs','settleTimeoutMs']]){
+  if(engine.includes(field+'>='+name)){
+    assert.match(engine,new RegExp('\\b'+name+'\\s*=\\s*'+rules.capture[key]+'\\b'));
+  }else includes(engine,field+'>='+rules.capture[key]);
+}
 const ico='Assets\\VoiceButton.ico';
 includes(text('apps/windows/build.ps1'),'/win32icon:$root\\'+ico);
 includes(text('apps/windows/VoiceButton.csproj'),'<ApplicationIcon>'+ico+'</ApplicationIcon>');
