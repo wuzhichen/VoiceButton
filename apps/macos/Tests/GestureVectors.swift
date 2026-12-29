@@ -80,6 +80,7 @@ func runVectors() throws {
     }
     print("PASS: \(cases.count) shared macOS gesture vectors (simulated)")
     runHIDTimingTrials()
+    runHoldChoices()
 }
 
 // Delay the main-thread callbacks independently of the physical presses. The
@@ -161,4 +162,46 @@ private func runHIDTimingTrials() {
     completeReturn(request, nil, checkedAt: checked)
     finish(false)
     print("PASS: \(trials) delayed HID pairs, malformed edges, stale checks, duplicate and unrelated input, hit test")
+}
+
+// Every configured hold threshold is exclusive for a tap. Check both the
+// speech state and native middle click replay across different clock origins.
+private func runHoldChoices() {
+    let saved = threshold
+    defer { threshold = saved }
+    var cases = 0
+    for hold in [120, 180, 250, 350] {
+        threshold = Double(hold) / 1000
+        for origin in [0, 282, 45281282, 86400282, 864000282] {
+            for gap in [399, 400, 401] {
+                for firstLength in [1, 55, hold - 1] {
+                    for secondLength in [1, 55, hold - 1, hold, hold + 1] {
+                        cancelClicks(); clearGate(); blockedUntil = 0; simOverEditor = true
+                        testEvents = []; returns = []
+                        let holdSecond = secondLength >= hold
+                        func deliver(_ t: Int, _ down: Bool) -> MiddleGate.Result {
+                            clock = Double(origin + t) / 1000
+                            let result = mg.take(down ? .otherMouseDown : .otherMouseUp, clock, true, active, threshold, simPoint)
+                            input(1, trigger, down)
+                            return result
+                        }
+                        precondition(deliver(0, true) == .block && deliver(firstLength, false) == .replay)
+                        precondition(deliver(gap, true) == .block)
+                        if holdSecond {
+                            clock = Double(origin + gap + hold) / 1000
+                            start(generation)
+                        }
+                        precondition(deliver(gap + secondLength, false) == (holdSecond ? .block : .replay))
+                        clock += 0.045
+                        if let token = pendingReturn?.token { emitReturn(token) }
+                        precondition(testEvents == (holdSecond ? [true, false] : []))
+                        precondition(returns == (!holdSecond && gap <= 400 ? [36, -36] : []))
+                        precondition(owner == nil && !active && pendingReturn == nil)
+                        cases += 1
+                    }
+                }
+            }
+        }
+    }
+    print("PASS: \(cases) hold choices, second tap vs speech, native replay, nonzero clock origins")
 }
