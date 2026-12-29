@@ -105,7 +105,7 @@ internal sealed partial class Controller {
         Item("本机诊断与练习…",ShowDiag,glyph:"\uE9D9");Item("重置按键状态",()=>Reset("已安全重置",false),glyph:"\uE777");
         Item("使用说明…",Help,glyph:"\uE897");Sep();Item("退出 VoiceButton",Quit,glyph:"\uE7E8");
     }
-    void Help(){MessageBox.Show("在“语音工具与快捷键”中选择或录制按住说话键。自动跟随按键盘布局区分，共用布局的输入法会共用设置。默认右 Alt，长按 180 毫秒。若换键，先确认实物按住生效。\n\n短按保留原点击，长按说话，松开停止。双击仅在能确认的同一可编辑区域发普通 Enter，可能提交消息。请在本机诊断中练习。\n\n桌面或资源管理器文件区可用临时听写框；松手后等转写稳定，Esc 取消。其他非编辑区由外部语音工具处理。\n\n高权限、未知控件、密码和终端不接管。若无反应，可重新检测或暂停。强制结束后若卡键，请按下并松开该键。\n\nVoiceButton 不录音、不联网、不保存正文。左键单击图标打开诊断，右键设置或退出。","VoiceButton  "+Program.Version,MessageBoxButtons.OK,MessageBoxIcon.Information);}
+    void Help(){MessageBox.Show("在“语音工具与快捷键”中选择或录制按住说话键。自动跟随按键盘布局区分，共用布局的输入法会共用设置。默认右 Alt，长按 180 毫秒。若换键，先确认实物按住生效。\n\n短按保留原点击，长按说话，松开停止。双击仅在同一可写输入框、选区为空且指针命中时发一次普通 Enter。检测到正在组字时拦截。若应用未报告组字状态，仍可能发送消息，请先完成选词再双击。请在本机诊断中练习。\n\n桌面或资源管理器文件区可用临时听写框；松手后等转写稳定，Esc 取消。其他非编辑区由外部语音工具处理。\n\n高权限、未知控件、密码和终端不接管。若无反应，可重新检测或暂停。强制结束后若卡键，请按下并松开该键。\n\nVoiceButton 不录音、不联网、不保存正文。左键单击图标打开诊断，右键设置或退出。","VoiceButton  "+Program.Version,MessageBoxButtons.OK,MessageBoxIcon.Information);}
     public void Welcome(){if(!cfg.Introduced){cfg.Introduced=true;cfg.Save(Settings.FileName);ShowDiag();}}
     public void RequestShow(){if(!exiting)N.PostMessage(sink.Handle,0x8003,IntPtr.Zero,IntPtr.Zero);}
     string Details(){

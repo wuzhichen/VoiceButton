@@ -182,12 +182,12 @@ internal partial class Tests {
     }
     static void CheckReports(){
         foreach(string kind in new[]{"valid","slow","editor","unknown","composing","selection","no stamp","unknown down","unknown up",
-            "different device","drag","gap motion","hold","expired","focus","interference","unknown during press","IME at recheck"}){
+            "different device","drag","gap motion","hold","expired","focus","interference","unknown during press","unknown at recheck","active at recheck"}){
             var t=new Tests();t.Start(new Map());
             try{
                 t.f.Id="private runtime id";
                 t.f.Edit=kind!="editor";
-                t.f.UnknownComposition=kind=="unknown";
+                t.f.UnknownComposition=kind=="unknown"||kind=="active at recheck"||kind=="selection"||kind=="composing";
                 t.f.Compose=kind=="composing";
                 t.f.Selection=kind=="selection";
                 int gap=kind=="slow"?401:kind=="expired"?2001:170;
@@ -202,26 +202,60 @@ internal partial class Tests {
                 t.g.Down(gap,t.p,device,t.f.Copy(),10,false,true);
                 int up=gap+(kind=="hold"?190:55);
                 t.Advance(up);t.g.Up(up,t.p,device,t.f.Copy());
-                if(kind=="IME at recheck")t.f.UnknownComposition=true;
+                if(kind=="unknown at recheck")t.f.UnknownComposition=true;
+                if(kind=="active at recheck")t.f.Compose=true;
                 t.Advance(up+70);
                 string result=t.g.Report.Text??"";
                 bool timed=kind=="valid"||kind=="slow"||kind=="editor"||kind=="unknown"||
-                    kind=="composing"||kind=="selection"||kind=="IME at recheck";
+                    kind=="composing"||kind=="selection"||kind=="unknown at recheck"||kind=="active at recheck";
                 bool ok=result.Contains(" ms · ")==timed&&!result.Contains(t.f.Id);
                 if(kind=="slow")ok&=result=="401 ms · 间隔超过 400 ms";
                 if(kind=="editor")ok&=result=="170 ms · 无法确认可编辑状态";
-                if(kind=="unknown"||kind=="IME at recheck")ok&=result=="170 ms · 组字状态未知";
+                if(kind=="unknown"||kind=="unknown at recheck")ok&=result=="170 ms · 已发送 Enter · 组字未知";
                 if(kind=="selection")ok&=result=="170 ms · 有选区或选区未知";
-                if(kind=="composing")ok&=result=="170 ms · 正在组字";
-                if(kind=="valid"||kind=="no stamp")ok&=t.pairs==1;
+                if(kind=="composing"||kind=="active at recheck")ok&=result=="170 ms · 正在组字";
+                if(kind=="valid"||kind=="no stamp"||kind=="unknown"||kind=="unknown at recheck")ok&=t.pairs==1;
                 else ok&=t.pairs==0;
                 Check("recent double "+kind,ok);
+            }finally{t.sink.Dispose();}
+        }
+    }
+    static void CheckCompositionEdges(){
+        var report=new DoubleReport();
+        report.Unavailable(true);
+        Check("active IME rejection on unavailable hook target",report.Text=="正在组字，未发送");
+        report.Unavailable(false);
+        Check("unavailable target without IME evidence",report.Text=="未确认焦点或编辑状态");
+        // Vary just one of the four physical edges or the deferred check.
+        // An active or interrupted composition is sticky for that pair.
+        for(int edge=0;edge<5;edge++)foreach(string mode in new[]{"unknown","active","transient","selected"}){
+            var t=new Tests();t.Start(new Map());
+            try{
+                int[] at={0,55,196,251,296};
+                for(int n=0;n<at.Length;n++){
+                    t.f.UnknownComposition=mode!="unknown"||n==edge;
+                    t.f.Compose=mode=="active"&&n==edge;
+                    t.f.Selection=mode=="selected"&&n==edge;
+                    if(mode=="transient"&&n==edge)t.f.ImeRevision++;
+                    t.Advance(at[n]);
+                    if(n==0||n==2)t.g.Down(at[n],t.p,1,t.f.Copy(),10,false,true);
+                    if(n==1||n==3)t.g.Up(at[n],t.p,1,t.f.Copy());
+                }
+                t.Advance(900);
+                bool eligible=mode=="unknown"||mode=="transient"&&edge==0;
+                Check("composition "+mode+" at sample "+edge,t.pairs==(eligible?1:0)&&
+                    (!eligible||t.sink.Downs==0&&t.sink.Ups==0&&t.g.Report.Text=="196 ms · 已发送 Enter · 组字未知"));
+                if(mode=="transient"&&!eligible)
+                    Check("remember transient composition before sample "+edge,t.g.Report.Text=="196 ms · 输入法状态变化");
             }finally{t.sink.Dispose();}
         }
     }
     static void CheckDoubleClick(){
         CheckEditorChanges();
         CheckReports();
+        CheckCompositionEdges();
+        Func<Point,long,Target> unknown=(pt,at)=>new Target{Valid=true,Voice=true,Edit=true,Id="local",
+            Layout=1,Selection=false,OverEditor=true,Window=(IntPtr)1,Focus=(IntPtr)2,Hit=(IntPtr)2,Pid=9,UnknownComposition=true};
         foreach(bool rawFirst in new[]{false,true}){
             foreach(string kind in new[]{"exact","first only","second only","bad time","bad extra","no time","no hook","no raw","partial","device copy","off point",
                 "before release","backward up","reverse raw",
@@ -229,6 +263,8 @@ internal partial class Tests {
                 int sent=ReplayDouble(true,rawFirst,-1,0,"tool "+kind);
                 bool valid=kind=="exact"||kind=="first only"||kind=="second only";
                 Check("protected tool copy "+kind+" raw first="+rawFirst+" sent="+sent,sent==(valid?1:0));
+                Check("unknown composition protected copy "+kind+" raw first="+rawFirst,
+                    ReplayDouble(true,rawFirst,-1,0,"tool "+kind,196,false,unknown)==(valid?1:0));
             }
             foreach(int interval in new[]{125,170,250,400,401}){
                 int sent=ReplayDouble(true,rawFirst,-1,0,"tool exact",interval);
@@ -263,21 +299,21 @@ internal partial class Tests {
                 int sent=ReplayDouble(utility,rawFirst,-1,0,extra);
                 Check("intervening "+extra+" utility="+utility+" raw first="+rawFirst+" sent="+sent,sent==(extra=="boundary"?1:0));
             }
-            foreach(int up in new[]{170,340})foreach(string unsafeState in new[]{"selection","composition","unknown IME","changed hit","unavailable"}){
+            foreach(int up in new[]{170,340})foreach(string unsafeState in new[]{"selection","composition","unknown IME","active and unknown","changed hit","unavailable"}){
                 Func<Point,long,Target> sample=(pt,at)=>{
                     var f=new Target{Valid=true,Voice=true,Edit=true,Id="local",Layout=1,Selection=false,OverEditor=true,
                         Window=(IntPtr)1,Focus=(IntPtr)2,Hit=(IntPtr)2,Pid=9};
                     if(at==up||at==up+1){
                         if(unsafeState=="selection")f.Selection=true;
-                        if(unsafeState=="composition")f.Compose=true;
-                        if(unsafeState=="unknown IME")f.UnknownComposition=true;
+                        if(unsafeState=="composition"||unsafeState=="active and unknown")f.Compose=true;
+                        if(unsafeState=="unknown IME"||unsafeState=="active and unknown")f.UnknownComposition=true;
                         if(unsafeState=="changed hit")f.Hit=(IntPtr)7;
                         if(unsafeState=="unavailable")return null;
                     }
                     return f;
                 };
                 Check("transient "+unsafeState+" at up="+up+" utility="+utility+" raw first="+rawFirst,
-                    ReplayDouble(utility,rawFirst,-1,0,"",170,false,sample)==0);
+                    ReplayDouble(utility,rawFirst,-1,0,"",170,false,sample)==(unsafeState=="unknown IME"?1:0));
             }
             foreach(int interval in new[]{400,401})foreach(int delayed in new[]{0,2}){
                 int sent=ReplayDouble(utility,rawFirst,delayed,25,"",interval);

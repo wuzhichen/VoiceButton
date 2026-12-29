@@ -3,9 +3,11 @@ using System.Drawing;
 namespace VoiceButton {
 // Only monotonically increasing timestamps enter this state machine. It has one owner thread.
 internal sealed class Target {
-    public IntPtr Window,Focus,Hit; public int Pid; public uint Layout; public long Revision;
+    public IntPtr Window,Focus,Hit; public int Pid; public uint Layout; public long Revision,ImeRevision;
     public string Id=""; public bool Valid,Edit,Voice,Shell,Selection=true,Compose,UnknownComposition,Busy,OverEditor;
-    public bool Editor {get{return Valid&&Layout!=0&&Edit&&!Compose&&!UnknownComposition&&!Busy&&!Selection&&OverEditor&&Id.Length!=0;}}
+    // A missing composition signal alone is allowed for double Enter. A
+    // positive signal always vetoes, including after an unknown snapshot.
+    public bool Editor {get{return Valid&&Layout!=0&&Edit&&!Compose&&!Busy&&!Selection&&OverEditor&&Id.Length!=0;}}
     public bool Same(Target b){return b!=null && Window==b.Window && Focus==b.Focus && Pid==b.Pid && Layout==b.Layout && Revision==b.Revision && Id==b.Id;}
     public bool SameClick(Target b){return b!=null && Window==b.Window && Focus==b.Focus && Pid==b.Pid && Layout==b.Layout && Revision==b.Revision && Hit==b.Hit && !b.Busy;}
     public Target Copy(){return (Target)MemberwiseClone();}
@@ -14,10 +16,10 @@ internal sealed class Stroke { public long At; public int Device; public Point P
     // A pending Enter keeps both down positions through the asynchronous
     // editor check. The second click cannot move the first click's radius.
     public Stroke First;
-    public bool Timed;
+    public bool Timed,UnknownComposition;
     public bool Near(Point p){return Rules.Near(Point,p,Limit);}
     public bool NearPair(Point p){return Near(p)&&(First==null||First.Near(p));}
-    public bool SameEditor(Target f){return T.Editor&&T.Hit!=IntPtr.Zero&&T.Same(f)&&f.Editor&&T.Hit==f.Hit;}
+    public bool SameEditor(Target f){return T.Editor&&T.Hit!=IntPtr.Zero&&T.Same(f)&&f.Editor&&T.Hit==f.Hit&&T.ImeRevision==f.ImeRevision;}
 }
 internal interface IEffects {
     bool Begin(Stroke s); void End(bool normal); void Click(Stroke s); void Return(Stroke s,long ticket,long at); void Invalidate();
@@ -97,8 +99,11 @@ internal sealed class Gesture {
         }
         if(first!=null&&!Active&&t-first.At>DoubleMs){var s=first;CancelFirst();if(s.T.SameClick(f)&&s.Near(p))fx.Click(s);}
         if(send!=null&&t>=dispatchAt){var s=send;send=null;
-            if(!Active && AllowDouble && t-dispatchAt<200 && s.SameEditor(f)&&s.NearPair(p))fx.Return(s,Ticket,t);
-            else Report.Finish(DoubleReport.Reason(f)??"双击复核未通过");}
+            if(!Active && AllowDouble && t-dispatchAt<200 && s.SameEditor(f)&&s.NearPair(p)){
+                s.UnknownComposition|=f.UnknownComposition;
+                fx.Return(s,Ticket,t);
+            }
+            else Report.Finish(DoubleReport.Reason(f)??(f.ImeRevision!=s.T.ImeRevision?"输入法状态变化":"双击复核未通过"));}
     }
     public void Up(long t,Point p,int device,Target f,long duration=-1,bool nextCaptured=false,Target observed=null){
         if(press==null)return;
@@ -121,6 +126,7 @@ internal sealed class Gesture {
             if(AllowDouble)Report.Short(s,f,observed,paired,DoubleMs,false);else Report.Forget();
             return;
         }
+        s.UnknownComposition=s.T.UnknownComposition||f.UnknownComposition||observed!=null&&observed.UnknownComposition;
         bool cooling=t<coolUntil||s.At<coolUntil;
         if(cooling)CancelFirst();
         else if(second&&first!=null&&first.Near(p)){s.First=first;CancelFirst();coolUntil=t+450;dispatchAt=t+45;send=s;}

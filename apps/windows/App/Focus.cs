@@ -159,7 +159,14 @@ internal sealed class Probe:IDisposable {
     readonly AutoResetEvent wake=new AutoResetEvent(false);readonly Thread worker;
     readonly ProcCache procs=new ProcCache();
     volatile bool quit,suspended; volatile View last=new View();int request;long revision,activeUntil,lastWake;int ime;long lastIme;
-    public IntPtr Practice;public volatile bool PracticeIme;
+    long imeRevision;
+    public long ImeRevision{get{return Interlocked.Read(ref imeRevision);}}
+    public IntPtr Practice;
+    volatile bool practiceIme;
+    public bool PracticeIme{
+        get{return practiceIme;}
+        set{if(value&&!practiceIme)Interlocked.Increment(ref imeRevision);practiceIme=value;}
+    }
 #if OFFLINE_TEST
     internal volatile int OfflineChild=-1;
 #endif
@@ -180,7 +187,7 @@ internal sealed class Probe:IDisposable {
         if(now-prev<ActivePollMs)return;
         if(Interlocked.CompareExchange(ref lastWake,now,prev)==prev)Request();
     }
-    public void Ime(bool shown){Interlocked.Exchange(ref ime,shown?1:0);Interlocked.Exchange(ref lastIme,N.Now);Request();}
+    public void Ime(bool shown){Interlocked.Increment(ref imeRevision);Interlocked.Exchange(ref ime,shown?1:0);Interlocked.Exchange(ref lastIme,N.Now);Request();}
     bool? Composition(IntPtr h){
         if(Interlocked.CompareExchange(ref ime,0,0)!=0 || (Interlocked.Read(ref lastIme)>0&&N.Now-Interlocked.Read(ref lastIme)<200))return true;
         // Our own editor observes WM_IME_STARTCOMPOSITION/ENDCOMPOSITION.
@@ -192,6 +199,10 @@ internal sealed class Probe:IDisposable {
     public bool Composing(IntPtr h){return Composition(h)==true;}
     void CheckComposition(Target t){
         var state=Composition(t.Focus);
+        // A later empty or unavailable read cannot erase a composition
+        // observed between taps. This counter only participates in Enter.
+        if(state==true&&!t.Compose)Interlocked.Increment(ref imeRevision);
+        t.ImeRevision=ImeRevision;
         t.Compose|=state==true;
         t.UnknownComposition|=!state.HasValue;
     }
@@ -371,7 +382,7 @@ internal sealed class Probe:IDisposable {
         t.Voice=t.Edit||!explorer&&!local;
         CheckComposition(t);
         if(t.Revision!=Revision||!Matches(t)||!Rules.Fresh(N.Now,v.Start))return;
-        t.Valid=true;v.Why=embedded?(t.Shell?"WebView2 临时听写":"WebView2 仅语音"):t.Compose?"IME 组字中":t.Edit?(t.Selection?"选区存在或未知，禁用回车":t.UnknownComposition?"组字状态未知，禁用回车":"可编辑焦点"):"非编辑区域";
+        t.Valid=true;v.Why=embedded?(t.Shell?"WebView2 临时听写":"WebView2 仅语音"):t.Compose?"正在组字，禁用回车":t.Edit?(t.Selection?"选区存在或未知，禁用回车":t.UnknownComposition?"组字未知，请先完成选词":"可编辑焦点"):"非编辑区域";
     }
     public bool Matches(Target t){int pid;return t!=null && t.Window!=IntPtr.Zero&&t.Window==N.GetForegroundWindow() && t.Layout==InputSource.Current(t.Window) && t.Revision==Revision && N.Focus(t.Window,out pid)==t.Focus&&pid==t.Pid;}
     public Target Current(Point pt,int key){var v=last;var f=v.At(pt);if(!f.Valid||!Rules.Fresh(N.Now,v.Start)||!Matches(f))f.Valid=false;

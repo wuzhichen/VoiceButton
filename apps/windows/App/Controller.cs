@@ -182,7 +182,14 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
                     gesture.Move(s.Point);continue;
                 }
                 if(s.Type==SignalType.Unidentified){gesture.Report.Interrupted("设备未确认");gesture.NoDouble();continue;}
-                if(s.Type==SignalType.Unavailable){gesture.Interfere();if(cfg.Double)gesture.Report.Unavailable();continue;}
+                if(s.Type==SignalType.Unavailable){
+                    gesture.Interfere();
+                    if(cfg.Double){
+                        var view=probe.Latest;
+                        gesture.Report.Unavailable(view.T.Valid&&view.T.Compose&&Rules.Fresh(now,view.Start)&&probe.Matches(view.T));
+                    }
+                    continue;
+                }
                 if(s.Type==SignalType.EditorChanged){
                     if(verify!=null&&verify.T.Same(s.Target))verify=null;
                     gesture.EditorChanged(s.Target);continue;
@@ -296,20 +303,21 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
     void TryReturn(Point pt,long now){var s=verify;if(now>verifyBy||now-recentUp>Rules.ReturnTimeoutMs||!s.NearPair(pt)||source.Captured!=0||ticket!=gesture.Ticket||lastInput==0||Access.LastInput()!=lastInput){
             verify=null;gesture.Report.Finish(now>verifyBy||now-recentUp>Rules.ReturnTimeoutMs?"双击复核超时":"输入状态变化");return;}
         if(probe.Latest.Pass<pass)return;verify=null;
-        // Current reads the live composition state again. Editor requires
-        // both the refreshed snapshot and this final read to be conclusive.
+        // Current merges the refreshed snapshot with a final live read.
+        // Any observed composition or intervening IME change vetoes Enter.
         var t=probe.Current(pt,CurrentKey);
         if(!cfg.Double||!MouseReady||!EventsReady||!s.SameEditor(t)||!s.NearPair(pt)||!probe.Matches(t)||
            N.Busy(CurrentKey)||N.Held(cfg.Button==3?4:cfg.Button+1)||matcher.Pending||!source.Queue.IsEmpty||
-           Access.LastInput()!=lastInput||N.Now>verifyBy){
-            gesture.Report.Finish(DoubleReport.Reason(t)??"双击复核未通过");return;}
+           Access.LastInput()!=lastInput||N.Now>verifyBy||t.ImeRevision!=probe.ImeRevision){
+            bool imeChanged=t.ImeRevision!=s.T.ImeRevision||t.ImeRevision!=probe.ImeRevision;
+            gesture.Report.Finish(DoubleReport.Reason(t)??(imeChanged?"输入法状态变化":"双击复核未通过"));return;}
 
 #if LOCAL_PIPELINE
         last=LocalEnter()?
 #else
         last=output.Pair(13,false)?
 #endif
-        "已发送一次普通 Enter":"回车未成功，错误 "+output.Error;
+        DoubleReport.Sent(s,t):"回车未成功，错误 "+output.Error;
         gesture.Report.Finish(last);}
     public void Emergency(){if(!exiting){paused=true;Reset("异常已暂停，请重新检测",false);}}
     public void Quit(){if(exiting)return;exiting=true;if(themeHooked){SystemEvents.UserPreferenceChanged-=OnPreferenceChanged;themeHooked=false;}timer.Stop();Reset("退出",false);source.Dispose();probe.Dispose();if(diag!=null&&!diag.IsDisposed)diag.Close();
