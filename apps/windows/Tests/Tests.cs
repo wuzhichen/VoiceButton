@@ -79,7 +79,52 @@ internal class Tests:IEffects {
                 !t.g.Pending&&t.pressed==0&&t.released==0&&t.pairs==0&&t.sink.Downs==0);
         }finally{t.sink.Dispose();}
     }
+    static void CheckMiddleProtection(){
+        foreach(bool utility in new[]{false,true}){
+            Check("guard takes priority over passthrough utility="+utility,
+                !MiddleProtection.UsePassthrough(utility,true,3)&&
+                MiddleProtection.UsePassthrough(utility,false,3)==utility&&
+                !MiddleProtection.UsePassthrough(utility,false,4));
+            foreach(int hold in Settings.Holds){
+                var guard=new MiddleProtection();
+                guard.Begin(500);
+                bool early=guard.BlockInjected(true,501)&&guard.BlockInjected(false,502);
+                bool live=guard.BlockInjected(true,500+hold)&&guard.BlockInjected(false,502+hold);
+                guard.End(1000,hold,utility);
+                bool tail=guard.BlockInjected(true,1030)&&guard.BlockInjected(false,1031);
+                bool straddle=guard.BlockInjected(true,1099)&&guard.BlockInjected(false,1120);
+                bool later=!guard.BlockInjected(true,1121)&&!guard.BlockInjected(false,1122);
+                Check("injected middle filtered until release + 100 ms utility="+utility+" hold="+hold,
+                    early&&live&&tail&&straddle&&later&&guard.InTail(1099)&&!guard.InTail(1100));
+                guard.Begin(2000);guard.End(2000+hold,hold,utility);
+                Check("tail expiry boundary utility="+utility+" hold="+hold,
+                    !guard.BlockInjected(true,2100+hold)&&!guard.BlockInjected(false,2101+hold));
+            }
+        }
+        var middle=new MiddleProtection();
+        bool outside=!middle.BlockInjected(true,1);
+        middle.Begin(2);
+        Check("pass an injected up whose down was already delivered",outside&&!middle.BlockInjected(false,3));
+        middle.Begin(4);middle.End(120,180,false);
+        Check("short standard click has no injected tail",!middle.BlockInjected(true,121)&&!middle.BlockInjected(false,122));
+        middle.Begin(150);middle.End(160,180,true);
+        Check("duplicate tool replay after short click blocked",!middle.InTail(175)&&middle.BlockInjected(true,175)&&middle.BlockInjected(false,176));
+        middle.Begin(300);
+        bool injected=middle.BlockInjected(true,310);middle.Clear();
+        Check("reset completes swallowed pair and allows next click",
+            injected&&middle.BlockInjected(false,420)&&!middle.BlockInjected(true,421)&&!middle.BlockInjected(false,422));
+        Check("utility raw fallback when hook down absent",
+            MiddleProtection.NeedsRawPress(true,true,3,false,40,-1)&&
+            MiddleProtection.NeedsRawPress(true,true,3,false,60,24));
+        Check("raw fallback excludes seen, delayed, unguarded and side buttons",
+            !MiddleProtection.NeedsRawPress(true,true,3,true,60,-1)&&
+            !MiddleProtection.NeedsRawPress(true,true,3,false,60,25)&&
+            !MiddleProtection.NeedsRawPress(true,false,3,false,60,-1)&&
+            !MiddleProtection.NeedsRawPress(false,true,3,false,60,-1)&&
+            !MiddleProtection.NeedsRawPress(true,true,4,false,60,-1));
+    }
     static void Extra(string dir){
+        CheckMiddleProtection();
         Check("x64 INPUT / RAWINPUT / header / mouse hook layout",N.Size==40&&Marshal.SizeOf(typeof(N.Raw))==48&&N.HeadSize==24&&Marshal.SizeOf(typeof(N.MouseLL))==32);
         using(var popup=new ContextMenuStrip{Font=new Font("Microsoft YaHei UI",9.5f)}){
             var row=new TrayRow("资源管理器空白区域听写并复制","\uE838","",true){Checked=true};
