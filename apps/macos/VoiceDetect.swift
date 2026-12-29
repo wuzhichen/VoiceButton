@@ -51,17 +51,27 @@ struct WeTypeProbe {
 
 // Accumulate one chord only; never infer modifiers from characters, text or clipboard.
 struct RecorderState {
-    var captured=[VK]()
-    enum Result {case waiting, cancel, invalid, accepted(Shortcut)}
+    var captured=[VK](), held=Set<VK>()
+    enum Result:Equatable {case waiting, cancel, invalid, accepted(Shortcut)}
+    static func modifierDown(_ code:VK,_ flags:UInt64,_ wasHeld:Bool)->Bool? {
+        guard let mask=Shortcut.mods[code]?.1 else{return nil}
+        let dev=mask & 0xFFFF
+        if dev==0 {return (flags & mask)==mask}
+        if (flags & dev) != 0 {return true}
+        if (flags & mask)==0 {return false}
+        return (flags & 0xFFFF)==0 ? !wasHeld : false
+    }
     mutating func edge(_ key:VK,_ pressed:Bool)->Result {
         if key==53 {return .cancel}
         if pressed {
+            guard !held.contains(key) else{return .waiting}
             guard !captured.contains(key),captured.count<5 else{return .invalid}
-            captured.append(key)
+            captured.append(key);held.insert(key)
             if Shortcut.mods[key] == nil && Shortcut(captured)==nil {return .invalid}
             return .waiting
         }
-        guard captured.contains(key) else{return .waiting}
+        guard held.remove(key) != nil else{return .waiting}
+        guard held.isEmpty else{return .waiting}
         if let valid=Shortcut(captured) {return .accepted(valid)};return .invalid
     }
 }
@@ -77,8 +87,21 @@ func checkVoiceKeys(){
     precondition(p.key("wetype")==nil);p.assign(hot,"wetype");p.assign(.original,"doubao");precondition(p.key("wetype")==hot && p.key("doubao")==Shortcut.original && p.key("abc")==nil)
     p.mode = .fixed;p.fixed="Typeless";p.assign(Shortcut([63])!,"");precondition(p.key("wetype")==Shortcut([63]));p.mode = .direct;precondition(p.key("abc")==Shortcut.original)
     let copy=try! JSONDecoder().decode(Routing.self,from:JSONEncoder().encode(p));precondition(copy.saved==p.saved)
-    var r=RecorderState();_=r.edge(61,true);_=r.edge(49,true);if case .accepted(let value)=r.edge(49,false){precondition(value.keys==[61,49])}else{fatalError()}
-    var esc=RecorderState();if case .cancel=esc.edge(53,true){}else{fatalError()}
+    var r=RecorderState()
+    precondition(r.edge(58,false) == .waiting)
+    precondition(r.edge(61,true) == .waiting)
+    precondition(r.edge(61,true) == .waiting)
+    precondition(r.edge(49,true) == .waiting)
+    precondition(r.edge(49,false) == .waiting)
+    precondition(r.edge(61,false) == .accepted(Shortcut([61,49])!))
+    precondition(RecorderState.modifierDown(61,0x80040,false)==true)
+    precondition(RecorderState.modifierDown(61,0x80020,true)==false)
+    precondition(RecorderState.modifierDown(61,0x80060,false)==true)
+    precondition(RecorderState.modifierDown(63,0x800000,false)==true)
+    precondition(RecorderState.modifierDown(63,0,true)==false)
+    precondition(RecorderState.modifierDown(61,0x80000,false)==true)
+    precondition(RecorderState.modifierDown(61,0x80000,true)==false)
+    var esc=RecorderState();precondition(esc.edge(53,true) == .cancel)
     print("PASS: physical sides, Fn, F keys, chord release order, single lease, recorder, mode isolation and persistence")
     var bytes=[UInt8(0)];func add(_ key:String,_ val:[UInt8]){bytes.append(UInt8(key.utf8.count));bytes+=key.utf8;bytes.append(UInt8(val.count));bytes+=val}
     func data()->Data{var count=UInt32(bytes.count).littleEndian;return withUnsafeBytes(of:&count){Data($0)}+Data(bytes)}

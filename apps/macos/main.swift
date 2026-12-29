@@ -3,9 +3,16 @@ import IOKit.hid
 import Darwin
 import Carbon
 import ServiceManagement
+import OSLog
+
+let log=Logger(subsystem:"local.voicebutton.mac",category:"app")
 
 // IOHID drives speech independently of the optional Quartz gate.
 let testing = CommandLine.arguments.contains("--check")
+#if VECTOR_TESTS
+// A test binary opened outside the harness must never enter the HID lifecycle.
+if !testing {exit(2)}
+#endif
 let prefs=UserDefaults.standard
 prefs.register(defaults:["hold":180,"trigger":3,"double":true,"finder":true,"guardCaret":true])
 var threshold = testing ? 0.18 : Double(prefs.integer(forKey:"hold"))/1000
@@ -51,8 +58,19 @@ struct Focus {
     }
 }
 struct Click {let focus:Focus;let point:CGPoint;let device:UInt32;let time:Double}
+struct PendingReturn {let click:Click;let token:Int;let released:Double}
 var first:Click?,press:Click?,blockedUntil=0.0
-var simFocus:pid_t=1,simPoint=CGPoint.zero,simEditable=true,simBusy=false,returns:[Int64]=[]
+var pendingReturn:PendingReturn?
+let clickMonitor=ClickFocusMonitor()
+var simFocus:pid_t=1,simPoint=CGPoint.zero,simEditable=true,simBusy=false,simSelection=0,simMarked=0,returns:[Int64]=[]
+let excludedBundles:Set<String>=[
+    "com.apple.Terminal","com.googlecode.iterm2","com.mitchellh.ghostty","dev.warp.Warp-Stable",
+    "net.kovidgoyal.kitty","org.alacritty","com.github.wez.wezterm","co.zeit.hyper","org.tabby",
+    "com.kingtoolbox.WindTerm","com.1password.1password","com.agilebits.onepassword7",
+    "com.bitwarden.desktop","org.keepassxc.keepassxc","com.microsoft.rdc.macos",
+    "com.carriez.flutter_hbb","tv.parsec.www","com.edovia.screens.mac"
+]
+func isExcludedBundle(_ id:String)->Bool {excludedBundles.contains(id)}
 func attr(_ node:AXUIElement,_ name:String)->CFTypeRef? {
     var value:CFTypeRef?
     guard AXUIElementCopyAttributeValue(node,name as CFString,&value) == .success else {return nil}
@@ -62,16 +80,25 @@ func asNode(_ value:CFTypeRef?)->AXUIElement? {
     guard let value=value, CFGetTypeID(value)==AXUIElementGetTypeID() else {return nil}
     return (value as! AXUIElement)
 }
-func currentFocus()->Focus? {
-    if testing {return simFocus>0 ? Focus(pid:simFocus,node:nil) : nil}
+func permitsReturn(_ selectedLen:Int?,_ markedLen:Int?)->Bool {
+    selectedLen==0 && markedLen==0
+}
+func frontPID()->pid_t? {
     guard capture==nil,!IsSecureEventInputEnabled(),let app=NSWorkspace.shared.frontmostApplication,
           app.processIdentifier != getpid(),let id=app.bundleIdentifier,
-          !["com.apple.Terminal","com.googlecode.iterm2","com.mitchellh.ghostty","dev.warp.Warp-Stable","net.kovidgoyal.kitty","org.alacritty"].contains(id) else {return nil}
-    let ax=AXUIElementCreateApplication(app.processIdentifier)
+          !isExcludedBundle(id) else {return nil}
+    return app.processIdentifier
+}
+func focusedElement(_ pid:pid_t)->Focus? {
+    let ax=AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(ax,0.05)
     guard let target=asNode(attr(ax,"AXFocusedUIElement")) else {return nil}
     AXUIElementSetMessagingTimeout(target,0.05)
-    return Focus(pid:app.processIdentifier,node:target)
+    return Focus(pid:pid,node:target)
+}
+func currentFocus()->Focus? {
+    if testing {return simFocus>0 ? Focus(pid:simFocus,node:nil) : nil}
+    return frontPID().flatMap(focusedElement)
 }
 func permits(_ role:String,_ sub:String,_ enabled:Bool,_ editable:Bool) -> Bool {
     let kind=(role+sub).lowercased()
@@ -82,83 +109,258 @@ func writable(_ el:AXUIElement,_ key:String)->Bool {
     var flag=DarwinBoolean(false)
     return AXUIElementIsAttributeSettable(el,key as CFString,&flag) == .success && flag.boolValue
 }
-func editable(_ target:Focus)->Bool {
-    if testing {return simEditable}
-    guard let el=target.node else {return false}
-    let role=attr(el,"AXRole") as? String ?? "",sub=attr(el,"AXSubrole") as? String ?? ""
-    let enabled=(attr(el,"AXEnabled") as? Bool) != false && (attr(el,"AXReadOnly") as? Bool) != true
-    guard permits(role,sub,enabled,true) else {lastStatus="未发送：非可用文本框";return false}
-    let declared=attr(el,"AXEditable") as? Bool
-    let selfEditable=asNode(attr(el,"AXEditableAncestor")).map{CFEqual($0,el)} ?? false
+func editable(_ el:AXUIElement)->Bool {
+    let keys=["AXRole","AXSubrole","AXEnabled","AXReadOnly","AXEditable","AXEditableAncestor"]
+    guard let values=AXMetadata.read(el,keys),let role=values["AXRole"] as? String else{return false}
+    let sub=values["AXSubrole"] as? String ?? ""
+    let enabled=(values["AXEnabled"] as? Bool) != false && (values["AXReadOnly"] as? Bool) != true
+    guard permits(role,sub,enabled,true) else{return false}
+    let declared=values["AXEditable"] as? Bool
+    let selfEditable=asNode(values["AXEditableAncestor"]).map{CFEqual($0,el)} ?? false
     let rich=role=="AXWebArea" || role=="AXGroup"
-    let ok=declared ?? (selfEditable || (!rich && (writable(el,"AXValue") || writable(el,"AXSelectedText"))))
-    if !ok {lastStatus="未发送：无法确认可编辑"}
-    return ok
+    return declared ?? (selfEditable || (!rich && (writable(el,"AXValue") || writable(el,"AXSelectedText"))))
 }
 // Mouse gating operates on Quartz button 2. IOHID usage 3 still drives voice.
 var protect = testing || prefs.bool(forKey:"guardCaret")
-var gatePort:CFMachPort?,gateSource:CFRunLoopSource?
-var pendingMouse:CGEvent?,heldVoice=false,tailUntil=0.0
-var sawMiddle=false
+var downPoint=CGPoint.zero,dragCancelled=false
 let replayTag:Int64=0x56424D494444
 struct MiddleGate {
-    enum Result {case pass,block,replay}
-    var downAt:Double?,discard=false
-    mutating func take(_ type:CGEventType,_ t:Double,_ enabled:Bool,_ voice:Bool,_ limit:Double)->Result {
+    enum Result {case pass,block,replay,passthrough}
+    var downAt:Double?,origin:CGPoint?,discard=false,passed=false
+    mutating func take(_ type:CGEventType,_ t:Double,_ enabled:Bool,_ voice:Bool,_ limit:Double,_ point:CGPoint?=nil)->Result {
         if type == .otherMouseDown {
-            downAt=nil;discard=false
+            downAt=nil;origin=nil;discard=false;passed=false
             guard enabled else{return .pass}
-            downAt=t;discard=voice;return .block
+            downAt=t;origin=point;discard=voice;return .block
+        }
+        if passed {
+            if type == .otherMouseUp {passed=false}
+            return .pass
         }
         guard let since=downAt else {return enabled && voice ? .block : .pass}
+        if type == .otherMouseDragged,!discard,!voice,t-since<limit,let start=origin,let cur=point,!near(start,cur) {
+            downAt=nil;origin=nil;discard=false;passed=true
+            return .passthrough
+        }
         discard=discard || voice || t-since>=limit
         if type == .otherMouseUp {
-            defer {downAt=nil;discard=false}
+            defer {downAt=nil;origin=nil;discard=false}
             return discard || t<since ? .block : .replay
         }
         return .block
     }
 }
 var mg=MiddleGate()
-func clearGate(){pendingMouse=nil;mg=MiddleGate();heldVoice=false;tailUntil=0}
-func installGate(){
-    guard gatePort==nil,protect,trigger==3,running,!paused else{return}
-    let mask=[CGEventType.otherMouseDown,.otherMouseDragged,.otherMouseUp].reduce(UInt64(0)){$0 | (1 << $1.rawValue)}
-    guard let port=CGEvent.tapCreate(tap:.cgSessionEventTap,place:.tailAppendEventTap,options:.defaultTap,eventsOfInterest:mask,callback:{proxy,type,e,_ in
+final class GateRunner {
+    private var lock=os_unfair_lock()
+    private var thread:Thread?,runLoop:CFRunLoop?,port:CFMachPort?,source:CFRunLoopSource?
+    private var pendingMouse:CGEvent?,gateState=MiddleGate()
+    private var pressToken:Int?
+    private var runningFlag=false,pausedFlag=false,protectFlag=false,triggerFlag:UInt32=3,thresholdVal=0.18
+    private var heldVoice=false,tailUntil=0.0,sawMiddleFlag=false
+    private func synced<T>(_ body:()->T)->T {os_unfair_lock_lock(&lock);defer{os_unfair_lock_unlock(&lock)};return body()}
+    var isInstalled:Bool {synced{port != nil}}
+    var sawMiddle:Bool {synced{sawMiddleFlag}}
+    var handlingButton:Bool {synced{heldVoice || gateState.downAt != nil || gateState.passed}}
+    var tailRemaining:Double {synced{tailUntil-ProcessInfo.processInfo.systemUptime}}
+    func syncConfig(){
+        let r=running,p=paused,g=protect,t=trigger,h=threshold
+        synced{runningFlag=r;pausedFlag=p;protectFlag=g;triggerFlag=t;thresholdVal=h}
+    }
+    func clear(){synced{pendingMouse=nil;gateState=MiddleGate();pressToken=nil;heldVoice=false;tailUntil=0}}
+    // Quartz and HID can arrive in either order. Bind a delayed cancellation
+    // to the original HID press, even when the event has no timestamp.
+    func beginPress(_ token:Int)->Bool {
+        synced{pressToken=token;tailUntil=0;return gateState.passed}
+    }
+    func endPress(){synced{pressToken=nil}}
+    func clearPendingIfIdle(){
+        synced{
+            guard !heldVoice else{return}
+            pendingMouse=nil;gateState.downAt=nil;gateState.origin=nil;gateState.discard=false;gateState.passed=false
+        }
+    }
+    func beginVoice(){
+        synced{
+            heldVoice=true;sawMiddleFlag=gateState.downAt != nil
+            if gateState.downAt != nil {gateState.discard=true}
+        }
+    }
+    func endVoice(_ normal:Bool)->Bool {
+        synced{
+            guard heldVoice else{return false}
+            heldVoice=false;tailUntil=ProcessInfo.processInfo.systemUptime+(normal ? 0.10 : 0)
+            return true
+        }
+    }
+    func install(){
+        syncConfig()
+        guard synced({thread==nil}),protect,trigger==3,running,!paused else{return}
+        let ready=DispatchSemaphore(value:0)
+        let worker=Thread{[weak self] in
+            guard let self=self else{ready.signal();return}
+            defer {
+                self.synced{
+                    guard self.thread === Thread.current else{return}
+                    self.thread=nil;self.port=nil;self.source=nil;self.runLoop=nil
+                    self.pendingMouse=nil;self.gateState=MiddleGate()
+                }
+            }
+            let rl=CFRunLoopGetCurrent()!
+            let mask=[CGEventType.otherMouseDown,.otherMouseDragged,.otherMouseUp].reduce(UInt64(0)){$0 | (1 << $1.rawValue)}
+            let refcon=Unmanaged.passUnretained(self).toOpaque()
+            guard let tap=CGEvent.tapCreate(tap:.cgSessionEventTap,place:.tailAppendEventTap,options:.defaultTap,eventsOfInterest:mask,callback:{proxy,type,event,userInfo in
+                guard let userInfo=userInfo else{return Unmanaged.passUnretained(event)}
+                return Unmanaged<GateRunner>.fromOpaque(userInfo).takeUnretainedValue().handle(proxy:proxy,type:type,event:event)
+            },userInfo:refcon) else{ready.signal();return}
+            let src=CFMachPortCreateRunLoopSource(kCFAllocatorDefault,tap,0)
+            let attached=self.synced{()->Bool in
+                guard self.thread === Thread.current,src != nil else{return false}
+                self.runLoop=rl;self.port=tap;self.source=src;return true
+            }
+            guard attached else{CFMachPortInvalidate(tap);ready.signal();return}
+            if let src=src {CFRunLoopAddSource(rl,src,.commonModes)}
+            CGEvent.tapEnable(tap:tap,enable:true)
+            ready.signal()
+            CFRunLoopRun()
+            CGEvent.tapEnable(tap:tap,enable:false);CFMachPortInvalidate(tap)
+            if let src=src {CFRunLoopRemoveSource(rl,src,.commonModes)}
+        }
+        worker.name="VoiceButton.MiddleGate";worker.qualityOfService = .userInteractive
+        synced{thread=worker};worker.start()
+        _ = ready.wait(timeout:.now()+1.0)
+    }
+    func remove(){
+        let (tap,src,rl):(CFMachPort?,CFRunLoopSource?,CFRunLoop?)=synced{
+            guard thread != nil else {return (nil,nil,nil)}
+            heldVoice=false;tailUntil=0;pendingMouse=nil;gateState=MiddleGate()
+            let out=(port,source,runLoop);port=nil;source=nil;runLoop=nil;thread=nil;return out
+        }
+        if let tap=tap {CGEvent.tapEnable(tap:tap,enable:false);CFMachPortInvalidate(tap)}
+        if let rl=rl {if let src=src {CFRunLoopRemoveSource(rl,src,.commonModes)};CFRunLoopStop(rl)}
+    }
+    private func handle(proxy:CGEventTapProxy,type:CGEventType,event e:CGEvent)->Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            pendingMouse=nil;mg=MiddleGate()
-            if let p=gatePort {CGEvent.tapEnable(tap:p,enable:true)}
+            let tap:CFMachPort?=synced{
+                guard thread === Thread.current else{return nil}
+                pendingMouse=nil;gateState=MiddleGate();return port
+            }
+            if let tap=tap {CGEvent.tapEnable(tap:tap,enable:true)}
             return Unmanaged.passUnretained(e)
         }
         guard e.getIntegerValueField(.mouseEventButtonNumber)==2,e.getIntegerValueField(.eventSourceUserData) != replayTag else{return Unmanaged.passUnretained(e)}
         let pressed=type == .otherMouseDown
-        let voice=heldVoice || now()<tailUntil
+        let uptime=ProcessInfo.processInfo.systemUptime
         let modified=pressed && !e.flags.intersection([.maskShift,.maskControl,.maskCommand,.maskAlternate]).isEmpty
-        let enabled=running && !paused && protect && trigger==3 && (voice || !modified)
-        let action=mg.take(type,Double(e.timestamp)/1e9,enabled,voice,threshold)
-        if pressed {pendingMouse=action == .block ? e.copy() : nil}
-        if voice && action == .block {sawMiddle=true}
-        defer {if type == .otherMouseUp {pendingMouse=nil}}
-        switch action {
+        let eventTime=e.timestamp==0 ? uptime : Double(e.timestamp)/1e9,loc=e.location
+        enum Decision {case pass,block,replay(CGEvent),passthrough(CGEvent?,Int?)}
+        let decision:Decision=synced{
+            guard thread === Thread.current else{return .pass}
+            let voice=heldVoice || uptime<tailUntil
+            let enabled=runningFlag && !pausedFlag && protectFlag && triggerFlag==3 && (voice || !modified)
+            let action=gateState.take(type,eventTime,enabled,voice,thresholdVal,loc)
+            if pressed {pendingMouse=action == .block ? e.copy() : nil}
+            if voice && action == .block {sawMiddleFlag=true}
+            defer {if type == .otherMouseUp {pendingMouse=nil}}
+            switch action {
+            case .pass:return .pass
+            case .block:return .block
+            case .replay:if let d=pendingMouse {pendingMouse=nil;return .replay(d)};return .block
+            case .passthrough:let d=pendingMouse;pendingMouse=nil;return .passthrough(d,pressToken)
+            }
+        }
+        if type == .otherMouseUp {DispatchQueue.main.async{applyDeferredGate()}}
+        switch decision {
         case .pass:return Unmanaged.passUnretained(e)
         case .block:return nil
-        case .replay:
-            if let d=pendingMouse,let u=e.copy(){
+        case .replay(let d):
+            if let u=e.copy(){
                 d.setIntegerValueField(.eventSourceUserData,value:replayTag);u.setIntegerValueField(.eventSourceUserData,value:replayTag)
                 d.tapPostEvent(proxy);u.tapPostEvent(proxy)
             }
             return nil
+        case .passthrough(let d,let token):
+            if let d=d {d.setIntegerValueField(.eventSourceUserData,value:replayTag);d.tapPostEvent(proxy)}
+            if let token=token {DispatchQueue.main.async{cancelDraggedPress(token)}}
+            return Unmanaged.passUnretained(e)
         }
-    },userInfo:nil) else {return}
-    gatePort=port
-    gateSource=CFMachPortCreateRunLoopSource(kCFAllocatorDefault,port,0)
-    if let src=gateSource {CFRunLoopAddSource(CFRunLoopGetMain(),src,.commonModes)}
-    CGEvent.tapEnable(tap:port,enable:true)
+    }
 }
-func removeGate(){
-    if let p=gatePort {CGEvent.tapEnable(tap:p,enable:false);CFMachPortInvalidate(p)}
-    if let src=gateSource {CFRunLoopRemoveSource(CFRunLoopGetMain(),src,.commonModes)}
-    gatePort=nil;gateSource=nil;clearGate()
+let gate=GateRunner()
+func clearGate(){mg=MiddleGate();gate.clear()}
+func gestureAppName(_ bundleId:String?,_ localizedName:String?)->String? {
+    let id=(bundleId ?? "").lowercased(),name=(localizedName ?? "").lowercased()
+    guard !id.hasSuffix("helper") && !id.hasSuffix("launcher") else {return nil}
+    if id.contains("betterandbetter") || name.contains("betterandbetter") {return localizedName ?? "BetterAndBetter"}
+    if id == "com.hegenberg.bettertouchtool" || name == "bettertouchtool" {return localizedName ?? "BetterTouchTool"}
+    if id.contains("mac-mouse-fix") || name == "mac mouse fix" {return localizedName ?? "Mac Mouse Fix"}
+    return nil
+}
+// Workspace launch/termination notifications omit background accessory apps.
+// Only reconcile a changed set, except when the menu explicitly rechecks it.
+struct GestureTools {
+    private(set) var names=Set<String>()
+    private(set) var deferred=false
+    mutating func update(_ found:Set<String>,force:Bool=false){
+        if force || names != found {names=found;deferred=true}
+    }
+    mutating func takeChange(busy:Bool)->Bool {
+        guard deferred,!busy else{return false}
+        deferred=false;return true
+    }
+}
+var gestureTools=GestureTools()
+func observeRunningApps(_ changed:@escaping ()->Void)->NSKeyValueObservation {
+    NSWorkspace.shared.observe(\.runningApplications,options:[]){_,_ in
+        DispatchQueue.main.async{changed()}
+    }
+}
+func refreshGestureTools(force:Bool=false){
+    guard !testing,running else{return}
+    let found=NSWorkspace.shared.runningApplications.compactMap { app -> String? in
+        guard !app.isTerminated,app.processIdentifier != getpid() else{return nil}
+        return gestureAppName(app.bundleIdentifier,app.localizedName)
+    }
+    gestureTools.update(Set(found),force:force)
+    applyDeferredGate()
+}
+func applyDeferredGate(){
+    guard !testing,running,gestureTools.deferred else{return}
+    let tail=gate.tailRemaining
+    if tail>0 {
+        DispatchQueue.main.asyncAfter(deadline:.now()+tail){applyDeferredGate()}
+        return
+    }
+    guard gestureTools.takeChange(busy:owner != nil || active || gate.handlingButton) else{return}
+    if paused || !protect || trigger != 3 || !gestureTools.names.isEmpty {removeGate()}
+    else {gate.install()}
+}
+func removeGate(){gate.remove();mg=MiddleGate()}
+func cancelDraggedPress(_ token:Int){
+    guard token==generation,!active,owner != nil else{return}
+    dragCancelled=true;stopMotionWatch();cancelClicks()
+}
+// A gesture utility can own the middle button. Observe its motion only for
+// the duration of a candidate press/recheck, without filtering or replaying it.
+var globalMotion:Any?,localMotion:Any?
+func stopMotionWatch(){
+    if let monitor=globalMotion {NSEvent.removeMonitor(monitor);globalMotion=nil}
+    if let monitor=localMotion {NSEvent.removeMonitor(monitor);localMotion=nil}
+}
+func observeMotion(_ point:CGPoint){
+    if owner != nil && !active && !near(downPoint,point) {cancelDraggedPress(generation)}
+    if let request=pendingReturn,!near(request.click.point,point) {cancelClicks()}
+}
+func watchMotion(_ token:Int){
+    guard !testing else{return}
+    stopMotionWatch()
+    let mask:NSEvent.EventTypeMask=[.otherMouseDragged,.mouseMoved]
+    func observe(_ event:NSEvent){
+        guard generation==token,event.type == .mouseMoved || event.buttonNumber==Int(trigger)-1 else{return}
+        observeMotion(event.cgEvent?.unflippedLocation ?? pointer())
+    }
+    globalMotion=NSEvent.addGlobalMonitorForEvents(matching:mask,handler:observe)
+    localMotion=NSEvent.addLocalMonitorForEvents(matching:mask){event in observe(event);return event}
 }
 // Offset-only fallback for drivers that do not expose a Quartz middle click.
 // Never ask for AXValue or the selected text. Never move to a guessed end.
@@ -172,31 +374,52 @@ struct Position {
     }
 }
 var lastPos:Position?,watched:Focus?,sampler:Timer?
+let positionQueue=DispatchQueue(label:"VoiceButton.Caret",qos:.userInitiated)
+var readingPosition=false
 func forgetPosition(){sampler?.invalidate();sampler=nil;lastPos=nil;watched=nil}
 func readPosition(_ el:AXUIElement)->Position? {
-    guard let n=attr(el,"AXNumberOfCharacters") as? NSNumber,
-          let v=attr(el,"AXSelectedTextRange"),CFGetTypeID(v)==AXValueGetTypeID() else{return nil}
-    var r=CFRange(location:0,length:0)
-    guard AXValueGetValue(v as! AXValue,.cfRange,&r),r.location>=0,r.location<=n.intValue else{return nil}
-    return Position(offset:r.location,length:r.length,count:n.intValue,time:now())
+    let started=now()
+    guard let values=AXMetadata.read(el,["AXNumberOfCharacters",AXMetadata.selectionKey]),
+          let n=values["AXNumberOfCharacters"] as? NSNumber,
+          let r=AXMetadata.range(values[AXMetadata.selectionKey]),
+          r.location<=n.intValue,r.length<=n.intValue-r.location else{return nil}
+    return Position(offset:r.location,length:r.length,count:n.intValue,time:started)
+}
+// A slow AX provider must not hold up mouse-up. Never queue a backlog or
+// accept a result from the previous press, target, or application.
+func samplePosition(_ id:Int,_ pid:pid_t){
+    guard id==generation,active,sampler != nil else{return}
+    guard frontPID()==pid else {forgetPosition();return}
+    guard !readingPosition else{return}
+    readingPosition=true
+    let previous=watched
+    positionQueue.async {
+        let focus=focusedElement(pid)
+        let element=focus?.node.flatMap { node -> AXUIElement? in
+            if let prior=previous {return prior.same(focus) ? node : nil}
+            return editable(node) && writable(node,AXMetadata.selectionKey) ? node : nil
+        }
+        let position=element.flatMap(readPosition)
+        DispatchQueue.main.async {
+            readingPosition=false
+            guard id==generation,active,sampler != nil else{return}
+            guard let focus=focus,element != nil,frontPID()==pid else {forgetPosition();return}
+            watched=focus;lastPos=position
+        }
+    }
 }
 func startProtect(){
     guard !testing,protect,trigger==3 else{return}
-    heldVoice=true;sawMiddle=mg.downAt != nil
-    if mg.downAt != nil {mg.discard=true}
+    gate.beginVoice()
     forgetPosition()
-    guard capture==nil,let f=currentFocus(),let el=f.node,editable(f),writable(el,"AXSelectedTextRange") else{return}
-    watched=f;lastPos=readPosition(el)
+    guard let pid=frontPID() else{return}
     let id=generation
-    let timer=Timer(timeInterval:0.105,repeats:true){ _ in
-        guard id==generation,active,f.same(currentFocus()) else {forgetPosition();return}
-        lastPos=readPosition(el)
-    }
+    let timer=Timer(timeInterval:0.105,repeats:true){ _ in samplePosition(id,pid) }
     sampler=timer;RunLoop.main.add(timer,forMode:.common)
+    samplePosition(id,pid)
 }
 func endProtect(_ normal:Bool){
-    guard heldVoice else{return}
-    heldVoice=false;tailUntil=now()+(normal ? 0.10 : 0)
+    guard gate.endVoice(normal) else{return}
     defer {forgetPosition()}
     guard normal,capture==nil,let f=watched,let el=f.node,let prev=lastPos,prev.length==0,prev.offset>0 else{return}
     let token=generation, released=now()
@@ -218,20 +441,59 @@ func endProtect(_ normal:Bool){
 
 func pointer()->CGPoint {testing ? simPoint : NSEvent.mouseLocation}
 func near(_ a:CGPoint,_ b:CGPoint)->Bool {hypot(a.x-b.x,a.y-b.y)<=10}
-func cancelClicks(){press=nil;first=nil}
-func clickDown(_ device:UInt32){
-    press=nil
-    guard doubleEnabled,began>=blockedUntil,let focus=currentFocus() else {first=nil;return}
-    press=Click(focus:focus,point:pointer(),device:device,time:began)
+func cancelClicks(){
+    press=nil;first=nil;pendingReturn=nil;clickMonitor.stop()
+    if owner==nil {stopMotionWatch()}
 }
-func emitReturn(_ focus:Focus,_ token:Int,_ time:Double){
-    guard running,!paused,doubleEnabled,generation==token,owner==nil,!active,capture==nil,!busy(),focus.same(currentFocus()),editable(focus) else {return}
+func clickDown(_ device:UInt32){
+    if pendingReturn != nil {cancelClicks()}
+    press=nil
+    guard device != 0,doubleEnabled,began>=blockedUntil,let focus=currentFocus() else {cancelClicks();return}
+    press=Click(focus:focus,point:downPoint,device:device,time:began)
+}
+func returnBlockReason(_ target:Focus)->String? {
+    if testing {return simEditable && permitsReturn(simSelection,simMarked) ? nil : "未发送"}
+    guard let el=target.node,target.same(focusedElement(target.pid)),editable(el) else{return "未发送：无法确认可编辑"}
+    let keys=[AXMetadata.selectionKey,AXMetadata.markedKey,AXMetadata.legacyMarkedKey]
+    guard let values=AXMetadata.read(el,keys) else{return "未发送：无法确认选区或组字"}
+    let selected=AXMetadata.range(values[AXMetadata.selectionKey])?.length
+    let marked=AXMetadata.markedLength(values)
+    if let m=marked,m>0 {return "未发送：输入法组字中"}
+    if let s=selected,s>0 {return "未发送：存在选中文字"}
+    return permitsReturn(selected,marked) ? nil : "未发送：无法确认选区或组字"
+}
+func returnStillValid(_ request:PendingReturn)->Bool {
+    running && !paused && doubleEnabled && generation==request.token && pendingReturn?.token==request.token &&
+        owner==nil && !active && capture==nil && !busy() && request.click.device != 0 &&
+        near(request.click.point,pointer()) && now()>=request.released && now()-request.released<0.5
+}
+func completeReturn(_ request:PendingReturn,_ reason:String?){
+    guard pendingReturn?.token==request.token else{return}
+    defer {cancelClicks()}
+    guard returnStillValid(request) else{return}
+    if let reason=reason {lastStatus=reason;return}
+    let focus=request.click.focus
+    if !testing {
+        guard AccessState.read().ready,let devices=IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice>,
+              devices.contains(where:{IOHIDDeviceGetService($0)==request.click.device}) else{return}
+    }
     guard let down=CGEvent(keyboardEventSource:nil,virtualKey:36,keyDown:true),let up=CGEvent(keyboardEventSource:nil,virtualKey:36,keyDown:false) else {return}
     down.flags=[];up.flags=[]
-    guard focus.same(currentFocus()),!busy(),now()-time<0.5 else {return}
+    guard focus.same(currentFocus()),returnStillValid(request) else {return}
     if testing {
         for e in [down,up]{precondition(e.getIntegerValueField(.keyboardEventKeycode)==36 && e.flags.isEmpty);returns.append(e.type == .keyDown ? 36 : -36)}
     } else {down.postToPid(focus.pid);up.postToPid(focus.pid);lastStatus="已发送一次 Enter"}
+}
+let returnQueue=DispatchQueue(label:"VoiceButton.Return",qos:.userInitiated)
+func emitReturn(_ token:Int){
+    guard let request=pendingReturn,request.token==token else{return}
+    guard returnStillValid(request) else {cancelClicks();return}
+    if testing {completeReturn(request,returnBlockReason(request.click.focus));return}
+    guard frontPID()==request.click.focus.pid else {cancelClicks();return}
+    returnQueue.async {
+        let blocked=returnBlockReason(request.click.focus)
+        DispatchQueue.main.async {completeReturn(request,blocked)}
+    }
 }
 func clickUp(){
     let released=now()
@@ -239,14 +501,27 @@ func clickUp(){
     press=nil
     let interval=testing ? 0.4 : min(0.5,max(0.25,NSEvent.doubleClickInterval))
     guard let previous=first,current.device==previous.device,current.time-previous.time<=interval,
-          current.focus.same(previous.focus),near(previous.point,current.point) else {first=current;return}
+          current.focus.same(previous.focus),near(previous.point,current.point) else {
+        guard testing || clickMonitor.start(current.focus.pid) else {cancelClicks();return}
+        first=current
+        let token=generation
+        if !testing {
+            DispatchQueue.main.asyncAfter(deadline:.now()+interval){
+                if token==generation && first != nil {cancelClicks()}
+            }
+        }
+        return
+    }
     first=nil;blockedUntil=released+0.45
     let ticket=generation
-    #if VECTOR_TESTS
-    if testing { pendingReturn = (current.focus, ticket, released); return }
-    #endif
-    if testing {emitReturn(current.focus,ticket,released)} else {
-        DispatchQueue.main.asyncAfter(deadline:.now()+0.045){emitReturn(current.focus,ticket,released)}
+    pendingReturn=PendingReturn(click:current,token:ticket,released:released)
+    if testing {
+        #if !VECTOR_TESTS
+        emitReturn(ticket)
+        #endif
+    } else {
+        watchMotion(ticket)
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.045){emitReturn(ticket)}
     }
 }
 
@@ -259,26 +534,40 @@ func isFinderArea()->Bool {
     let ax=AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetMessagingTimeout(ax,0.2)
     var focus:CFTypeRef?,role:CFTypeRef?
-    guard AXUIElementCopyAttributeValue(ax,kAXFocusedUIElementAttribute as CFString,&focus) == .success,let obj=focus,CFGetTypeID(obj)==AXUIElementGetTypeID(),AXUIElementCopyAttributeValue(obj as! AXUIElement,kAXRoleAttribute as CFString,&role) == .success,let value=role as? String else {print("访达焦点未知，沿用原快捷键");return false}
-    print("访达焦点：",value)
+    guard AXUIElementCopyAttributeValue(ax,kAXFocusedUIElementAttribute as CFString,&focus) == .success,let obj=focus,CFGetTypeID(obj)==AXUIElementGetTypeID(),AXUIElementCopyAttributeValue(obj as! AXUIElement,kAXRoleAttribute as CFString,&role) == .success,let value=role as? String else {log.debug("访达焦点未知，沿用原快捷键");return false}
+    log.debug("访达焦点：\(value,privacy:.public)")
     return shouldCapture(app.bundleIdentifier,value)
 }
 func safeToWrite(_ initial:Int,_ current:Int)->Bool { initial==current }
-func ready(_ nonempty:Bool,_ marked:Bool,_ silence:Double,_ elapsed:Double)->Bool {nonempty && !marked && silence>=0.65 && elapsed>=0.85}
+struct CaptureWait {
+    let token:Int,released:Double
+    static let quiet=0.65,minAfterUp=0.85,timeout=8.0
+    var deadline:Double {released+Self.timeout}
+    func readyAt(_ edited:Double)->Double {max(released+Self.minAfterUp,edited+Self.quiet)}
+    func nextCheck(_ edited:Double)->Double {min(deadline,readyAt(edited))}
+    func canCopy(_ nonempty:Bool,_ marked:Bool,_ edited:Double,_ time:Double)->Bool {
+        nonempty && !marked && readyAt(edited)<=deadline && time>=readyAt(edited)
+    }
+}
 final class VoicePanel:NSPanel {override var canBecomeKey:Bool {true}}
 final class VoiceText:NSTextView {
-    override func cancelOperation(_ sender:Any?) {dismissCapture()}
+    override func cancelOperation(_ sender:Any?) {dismissCapture(restore:true)}
 }
-var capture:VoicePanel?, editor:VoiceText?, info:NSTextField?, lastEdit=0.0, waiting=false
+var capture:VoicePanel?, editor:VoiceText?, info:NSTextField?, captureOrigin:NSRunningApplication?, lastEdit=0.0
+var waiting:CaptureWait?,settleTimer:Timer?
 var noteToken:NSObjectProtocol?,resignToken:NSObjectProtocol?
-func clearPanel(){
+func stopWaiting(){settleTimer?.invalidate();settleTimer=nil;waiting=nil}
+func clearPanel(restore:Bool=false){
     if let t=noteToken {NotificationCenter.default.removeObserver(t)}
     if let t=resignToken {NotificationCenter.default.removeObserver(t)}
-    noteToken=nil;resignToken=nil;waiting=false
+    noteToken=nil;resignToken=nil;stopWaiting()
+    let origin=captureOrigin;captureOrigin=nil
     editor?.string="";capture?.orderOut(nil);capture=nil;editor=nil;info=nil
+    if restore,let app=origin,!app.isTerminated {app.activate(options:[])}
 }
-func dismissCapture(){clearPanel();stop("取消访达转写")}
+func dismissCapture(restore:Bool=false){clearPanel(restore:restore);stop("取消访达转写")}
 func showPanel(){
+    captureOrigin=NSWorkspace.shared.frontmostApplication
     let panel=VoicePanel(contentRect:NSRect(x:0,y:0,width:450,height:118),styleMask:[.titled,.nonactivatingPanel,.fullSizeContentView],backing:.buffered,defer:false)
     panel.titleVisibility = .hidden;panel.titlebarAppearsTransparent=true;panel.isReleasedWhenClosed=false
     panel.level = .floating;panel.hidesOnDeactivate=false;panel.becomesKeyOnlyIfNeeded=false
@@ -292,33 +581,59 @@ func showPanel(){
     scroll.documentView=text;panel.contentView?.addSubview(scroll);panel.contentView?.addSubview(label)
     if let r=(NSScreen.screens.first{$0.frame.contains(NSEvent.mouseLocation)} ?? NSScreen.main)?.visibleFrame {panel.setFrameOrigin(NSPoint(x:r.midX-225,y:r.minY+85))}
     capture=panel;editor=text;info=label;lastEdit=now()
-    noteToken=NotificationCenter.default.addObserver(forName:NSText.didChangeNotification,object:text,queue:.main){_ in lastEdit=now()}
+    noteToken=NotificationCenter.default.addObserver(forName:NSText.didChangeNotification,object:text,queue:.main){_ in
+        lastEdit=now()
+        if let wait=waiting {scheduleSettle(wait,wait.nextCheck(lastEdit))}
+    }
     panel.makeKeyAndOrderFront(nil);panel.makeFirstResponder(text)
-    resignToken=NotificationCenter.default.addObserver(forName:NSWindow.didResignKeyNotification,object:panel,queue:.main){_ in
-        DispatchQueue.main.async {if let p=capture,!p.isKeyWindow {dismissCapture()}}
+    resignToken=NotificationCenter.default.addObserver(forName:NSWindow.didResignKeyNotification,object:panel,queue:.main){[weak panel] _ in
+        DispatchQueue.main.async {if let p=panel,p===capture,!p.isKeyWindow {dismissCapture(restore:false)}}
     }
 }
-func settle(_ token:Int,_ released:Double){
-    guard token==generation,let text=editor,let panel=capture,waiting else{return}
+func scheduleSettle(_ wait:CaptureWait,_ at:Double){
+    settleTimer?.invalidate()
+    let timer=Timer(timeInterval:max(0.001,at-now()),repeats:false){ timer in
+        guard timer===settleTimer else{return}
+        settle(wait)
+    }
+    settleTimer=timer;RunLoop.main.add(timer,forMode:.common)
+}
+func settle(_ wait:CaptureWait){
+    guard wait.token==generation,waiting?.token==wait.token,let text=editor,let panel=capture else{return}
     guard panel.isKeyWindow else {clearPanel();return}
-    let elapsed=now()-released
+    let time=now()
+    if time<wait.nextCheck(lastEdit) {scheduleSettle(wait,wait.nextCheck(lastEdit));return}
+    let marked=text.hasMarkedText()
     let nonempty = !text.string.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
-    if ready(nonempty,text.hasMarkedText(),now()-lastEdit,elapsed) {
-        waiting=false
+    if wait.canCopy(nonempty,marked,lastEdit,time) {
+        stopWaiting()
         let board=NSPasteboard.general
-        guard safeToWrite(before,board.changeCount) else {info?.stringValue="剪贴板已变化，未覆盖。可按 ⌘A、⌘C 复制，Esc 关闭";print("剪贴板已变更，保留听写框");return}
+        guard safeToWrite(before,board.changeCount) else {info?.stringValue="剪贴板已变化，未覆盖。可按 ⌘A、⌘C 复制，Esc 关闭";log.info("剪贴板已变更，保留听写框");return}
         let value=text.string
         board.clearContents()
-        if board.setString(value,forType:.string) {lastStatus="访达转写已复制";clearPanel()}
+        if board.setString(value,forType:.string) {lastStatus="访达转写已复制";clearPanel(restore:true)}
         else {info?.stringValue="自动复制失败，可按 ⌘A、⌘C 复制，Esc 关闭"}
         return
     }
-    if elapsed>8 {
-        waiting=false
-        if nonempty || text.hasMarkedText(){info?.stringValue="未确认转写结束，请手动复制，Esc 关闭"}
-        else {lastStatus="访达未收到文字，剪贴板未改动";clearPanel()};return
+    if time>=wait.deadline {
+        stopWaiting()
+        if nonempty || marked {info?.stringValue="未确认转写结束，请手动复制，Esc 关闭"}
+        else {lastStatus="访达未收到文字，剪贴板未改动";clearPanel(restore:true)};return
     }
-    DispatchQueue.main.asyncAfter(deadline:.now()+0.1){settle(token,released)}
+    // Edits wake an empty panel. Some IMEs unmark without another text change.
+    scheduleSettle(wait,marked ? min(wait.deadline,time+0.1) : wait.deadline)
+}
+func waitPanelFocus(_ token:Int,_ deadline:Double){
+    guard token==generation,owner != nil,capture != nil else{return}
+    if capture?.isKeyWindow == true && capture?.firstResponder === editor {beginKey(token);return}
+    if now()<deadline {
+        capture?.makeKeyAndOrderFront(nil)
+        if let text=editor {capture?.makeFirstResponder(text)}
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.04){waitPanelFocus(token,deadline)}
+        return
+    }
+    log.info("访达听写框未获得焦点，沿用原快捷键")
+    clearPanel(restore:false);beginKey(token)
 }
 func beginKey(_ token:Int){
     guard token==generation,owner != nil,!active else{return}
@@ -330,19 +645,20 @@ func beginKey(_ token:Int){
     if !active {lastStatus="未发键：检查权限、按键占用或安全输入";clearPanel()}
 }
 func start(_ token:Int) {
-    guard token==generation,owner != nil,!active,!busy(),voiceSettings?.trying != true,voiceSettings?.recording != true else{return}
+    guard token==generation,owner != nil,!active else{return}
+    stopMotionWatch()
+    guard !dragCancelled,!busy(),voiceSettings?.trying != true,voiceSettings?.recording != true else{return}
+    guard near(downPoint,pointer()) else {dragCancelled=true;cancelClicks();return}
     cancelClicks()
     nextVoiceKey=selectedVoiceKey()
     guard nextVoiceKey != nil else {lastStatus="当前输入源未设置，请打开语音设置";return}
-    if !testing {
+    if !testing && finderEnabled && NSWorkspace.shared.frontmostApplication?.bundleIdentifier=="com.apple.finder" {
         before=NSPasteboard.general.changeCount
-        if finderEnabled && isFinderArea(){
+        if isFinderArea(){
             showPanel()
-            DispatchQueue.main.asyncAfter(deadline:.now()+0.08){
-                guard token==generation,owner != nil,capture != nil else{return}
-                if capture?.isKeyWindow != true || capture?.firstResponder !== editor {print("访达听写框未获得焦点，沿用原快捷键");clearPanel()}
-                beginKey(token)
-            };return
+            let deadline=now()+0.40
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.04){waitPanelFocus(token,deadline)}
+            return
         }
     }
     beginKey(token)
@@ -351,56 +667,74 @@ func stop(_ reason:String) {
     if !reason.isEmpty {cancelClicks()}
     guard owner != nil else {return}
     if active && !sendVoiceKey(false) {return}
+    if !testing {gate.endPress()}
+    stopMotionWatch()
     let usedKey=nextVoiceKey?.label ?? "语音键";nextVoiceKey=nil
     owner=nil; generation += 1
+    defer {
+        if !testing && gestureTools.deferred {
+            DispatchQueue.main.async{applyDeferredGate()}
+        }
+    }
     guard active else {clearPanel();return}
     active=false
     if !testing {delegate.refreshIcon()}
     endProtect(reason.isEmpty)
     if capture != nil {
-        if reason.isEmpty {waiting=true;info?.stringValue="等待输入法提交文字…    Esc 取消";settle(generation,now())} else {clearPanel()};return
+        if reason.isEmpty {
+            let wait=CaptureWait(token:generation,released:now())
+            waiting=wait;info?.stringValue="等待输入法提交文字…    Esc 取消"
+            scheduleSettle(wait,wait.nextCheck(lastEdit))
+        } else {clearPanel()}
+        return
     }
     if !testing {
         lastStatus=String(format:"已释放%@ · %.1f 秒",usedKey,now()-began)
-        if protect && trigger==3 && sawMiddle {lastStatus="已隔离长按中键点击"}
-        if reason.isEmpty {
-            let baseline=before, ticket=generation
-            DispatchQueue.main.asyncAfter(deadline:.now()+2.5){
-                guard generation==ticket else{return}
-                print(NSPasteboard.general.changeCount != baseline ? "剪贴板有更新（未读取内容）" : "截至松开后 2.5 秒，剪贴板未更新。直接输入时属正常。")
-            }
-        }
+        if protect && trigger==3 && gate.sawMiddle {lastStatus="已隔离长按中键点击"}
     }
 }
 func input(_ device:UInt32,_ usage:UInt32,_ down:Bool) {
     guard running,!paused,usage==trigger else {return}
     if !down {
         if owner==device {
-            let short = !active && capture==nil && now()-began<threshold
+            let moved = dragCancelled || !near(downPoint,pointer())
+            let short = !active && !moved && capture==nil && now()-began<threshold
             stop("")
+            dragCancelled=false
+            if moved && !testing {gate.clearPendingIfIdle()}
             if short {clickUp()} else {cancelClicks()}
         };return
     }
-    guard owner==nil,voiceSettings?.recording != true,voiceSettings?.trying != true else {return}
+    if let current=owner {if current != device {cancelClicks()};return}
+    guard voiceSettings?.recording != true,voiceSettings?.trying != true else {cancelClicks();return}
     guard capture==nil,!busy() else {cancelClicks();return}
-    generation += 1;owner=device;began=now();tailUntil=0
+    generation += 1;owner=device;began=now();downPoint=pointer();dragCancelled=false
     let token=generation
+    if !testing && gate.beginPress(token) {cancelDraggedPress(token);return}
+    watchMotion(token)
     if !testing {DispatchQueue.main.asyncAfter(deadline:.now()+threshold){start(token)}}
     clickDown(device)
 }
-func removed(_ device:UInt32){if first?.device==device {first=nil};if owner==device {stop("鼠标已断开")}}
+func removed(_ device:UInt32){
+    if device==0 || first?.device==device || press?.device==device || pendingReturn?.click.device==device {cancelClicks()}
+    if owner != nil && (device==0 || owner==device) {stop("鼠标已断开");clearGate()}
+}
 if testing {
     #if VECTOR_TESTS
-    try runVectors()
+    if CommandLine.arguments.contains("--fixture") {runFixture()}
+    else if CommandLine.arguments.contains("--offline-lab") {try runOfflineLab()}
+    else {try runVectors()}
     exit(0)
     #else
     AccessState.check()
+    AXMetadata.check()
     checkVoiceKeys()
-    var gate=MiddleGate()
-    func g(_ kind:CGEventType,_ when:Double,_ voice:Bool=false,_ enable:Bool=true)->MiddleGate.Result {gate.take(kind,when,enable,voice,0.18)}
+    var testGate=MiddleGate()
+    func g(_ kind:CGEventType,_ when:Double,_ voice:Bool=false,_ enable:Bool=true,_ pt:CGPoint?=nil)->MiddleGate.Result {testGate.take(kind,when,enable,voice,0.18,pt)}
     precondition(g(.otherMouseDown,1) == .block && g(.otherMouseUp,1.06) == .replay)
     precondition(g(.otherMouseDown,1.15) == .block && g(.otherMouseUp,1.21) == .replay)
-    precondition(g(.otherMouseDown,2) == .block && g(.otherMouseDragged,2.1) == .block && g(.otherMouseUp,8,true) == .block)
+    precondition(g(.otherMouseDown,2,false,true,CGPoint(x:100,y:100)) == .block && g(.otherMouseDragged,2.1,false,true,CGPoint(x:104,y:102)) == .block && g(.otherMouseDragged,2.5,true,true,CGPoint(x:220,y:200)) == .block && g(.otherMouseUp,8,true,true,CGPoint(x:220,y:200)) == .block)
+    precondition(g(.otherMouseDown,8.5,false,true,CGPoint(x:100,y:100)) == .block && g(.otherMouseDragged,8.53,false,true,CGPoint(x:120,y:100)) == .passthrough && g(.otherMouseDragged,8.75,false,true,CGPoint(x:200,y:150)) == .pass && g(.otherMouseUp,8.9,false,true,CGPoint(x:200,y:150)) == .pass)
     precondition(g(.otherMouseDown,9) == .block && g(.otherMouseUp,100) == .block)
     precondition(g(.otherMouseDown,101,true) == .block && g(.otherMouseUp,101.01) == .block)
     precondition(g(.otherMouseDown,102,false,false) == .pass && g(.otherMouseUp,103,false,false) == .pass)
@@ -408,12 +742,33 @@ if testing {
     let baseline=Position(offset:42,length:0,count:78,time:12)
     func repair(_ offset:Int,_ count:Int=78,_ length:Int=0,_ time:Double=12.08,_ action:Bool=false)->Int? {baseline.correction(Position(offset:offset,length:length,count:count,time:time),action)}
     precondition(repair(3)==42 && repair(3,79)==nil && repair(3,77)==nil && repair(46)==nil && repair(2,78,5)==nil && repair(3,78,0,13)==nil && repair(3,78,0,12.1,true)==nil)
+    precondition(gestureAppName("cn.better365.BetterAndBetter","BetterAndBetter") == "BetterAndBetter")
+    precondition(gestureAppName("com.better365.BetterAndBetterHelper","BetterAndBetterHelper") == nil)
+    precondition(gestureAppName("com.hegenberg.BetterTouchTool","BetterTouchTool") == "BetterTouchTool")
+    precondition(gestureAppName("com.apple.Safari","Safari") == nil)
+    var tools=GestureTools()
+    tools.update([]);precondition(!tools.deferred)
+    tools.update(["BetterAndBetter"]);precondition(!tools.takeChange(busy:true))
+    tools.update(["BetterAndBetter","Mac Mouse Fix"]);tools.update(["Mac Mouse Fix"])
+    precondition(tools.takeChange(busy:false) && tools.names==["Mac Mouse Fix"])
+    tools.update(["Mac Mouse Fix"]);precondition(!tools.takeChange(busy:false))
+    tools.update([]);precondition(tools.takeChange(busy:false) && tools.names.isEmpty)
+    tools.update([],force:true);precondition(tools.takeChange(busy:false))
+    print("PASS: accessory tool changes, no redundant switches, defer until release and menu recheck")
     print("PASS: short click replay, voice release/drag, delayed driver event, bypass, caret mid-text, typing/selection/timeout guards")
     precondition(safeToWrite(15,15) && !safeToWrite(15,16))
     precondition(shouldCapture("com.apple.finder","AXList") && shouldCapture("com.apple.finder","AXCollection"))
     for role in ["AXTextField","AXTextArea","AXComboBox","AXSearchField"] {precondition(!shouldCapture("com.apple.finder",role))}
     precondition(!shouldCapture("com.apple.Safari","AXList"))
-    precondition(!ready(false,false,1,1) && !ready(true,true,2,2) && !ready(true,false,0.1,1) && ready(true,false,1,1))
+    let wait=CaptureWait(token:1,released:0)
+    precondition(!wait.canCopy(false,false,0,1) && !wait.canCopy(true,true,0,2))
+    precondition(!wait.canCopy(true,false,0,0.849) && wait.canCopy(true,false,0,0.85))
+    precondition(wait.nextCheck(0.5)==1.15 && !wait.canCopy(true,false,0.5,1.149))
+    precondition(wait.canCopy(true,false,0.5,1.15) && wait.nextCheck(7.5)==8)
+    precondition(!wait.canCopy(true,false,7.5,8.3) && !wait.canCopy(true,true,7.0,8.0))
+    waiting=wait;scheduleSettle(wait,wait.nextCheck(0));let originalTimer=settleTimer!
+    scheduleSettle(wait,wait.nextCheck(0.5));precondition(!originalTimer.isValid && settleTimer?.isValid==true)
+    stopWaiting();precondition(waiting==nil && settleTimer==nil)
     print("PASS: Finder routing, editing exclusions, empty/marked/settled text")
     input(1,1,true);input(1,1,false);precondition(owner==nil)
     input(1,3,true);let stale=generation;clock=0.07;input(1,3,false)
@@ -425,11 +780,17 @@ if testing {
     input(1,3,true);start(generation);stop("休眠");precondition(testEvents==[true,false,true,false,true,false])
 
     func tap(_ device:UInt32=1){input(device,3,true);clock+=0.065;input(device,3,false);clock+=0.055}
-    func resetCase(){clock+=1;cancelClicks();simFocus=1;simEditable=true;simBusy=false;simPoint = .zero;returns=[]}
+    func resetCase(){clock+=1;cancelClicks();simFocus=1;simEditable=true;simBusy=false;simSelection=0;simMarked=0;simPoint = .zero;returns=[]}
     precondition(permits("AXTextArea","",true,true) && permits("AXTextField","",true,true))
     precondition(!permits("AXTextField","AXSecureTextField",true,true) && !permits("AXButton","",true,true))
     precondition(!permits("AXTextArea","",true,false) && !permits("AXTextArea","",false,true))
+    precondition(permitsReturn(0,0) && !permitsReturn(nil,nil) && !permitsReturn(3,0) && !permitsReturn(0,2) && !permitsReturn(1,1))
+    precondition(!permitsReturn(nil,0) && !permitsReturn(0,nil) && !permitsReturn(-1,0) && !permitsReturn(0,-1))
+    for id in ["com.apple.Terminal","com.github.wez.wezterm","com.1password.1password","com.microsoft.rdc.macos"] {precondition(isExcludedBundle(id))}
+    precondition(!isExcludedBundle("com.apple.TextEdit"))
     resetCase();tap();precondition(returns.isEmpty);tap();precondition(returns==[36,-36]);tap();tap();precondition(returns==[36,-36])
+    resetCase();simSelection=4;tap();tap();precondition(returns.isEmpty)
+    resetCase();simMarked=2;tap();tap();precondition(returns.isEmpty)
     resetCase();tap();clock+=0.55;tap();precondition(returns.isEmpty)
     resetCase();tap();simFocus=2;tap();precondition(returns.isEmpty)
     resetCase();tap();input(1,3,true);simFocus=2;clock+=0.06;input(1,3,false);precondition(returns.isEmpty)
@@ -439,8 +800,19 @@ if testing {
     resetCase();tap();simPoint.x=33;tap();precondition(returns.isEmpty)
     resetCase();tap();tap(2);precondition(returns.isEmpty)
     resetCase();tap();input(1,3,true);clock+=threshold;start(generation);clock+=10;input(1,3,false);precondition(returns.isEmpty && !active && testEvents.suffix(2)==[true,false]);clock+=0.1;tap();precondition(returns.isEmpty)
+    resetCase();let evCount=testEvents.count;input(1,3,true);simPoint.x=30;clock+=threshold;start(generation);precondition(!active && testEvents.count==evCount);input(1,3,false);precondition(returns.isEmpty && owner==nil)
+    resetCase();input(1,3,true);let oldPress=generation;input(1,3,false)
+    input(1,3,true);cancelDraggedPress(oldPress);precondition(!dragCancelled)
+    cancelDraggedPress(generation);simPoint = .zero;clock+=threshold;start(generation)
+    precondition(!active && dragCancelled);input(1,3,false);precondition(returns.isEmpty)
     resetCase();tap();removed(1);tap();precondition(returns.isEmpty)
-    resetCase();let tmpFocus=currentFocus()!;emitReturn(tmpFocus,generation-1,now());precondition(returns.isEmpty)
+    resetCase();tap(0);tap(0);precondition(returns.isEmpty)
+    resetCase();let tmpClick=Click(focus:currentFocus()!,point:pointer(),device:1,time:now())
+    pendingReturn=PendingReturn(click:tmpClick,token:generation-1,released:now())
+    emitReturn(generation-1);precondition(returns.isEmpty && pendingReturn==nil)
+    pendingReturn=PendingReturn(click:tmpClick,token:generation,released:now())
+    emitReturn(generation-1);precondition(pendingReturn?.token==generation)
+    clock+=0.51;emitReturn(generation);precondition(returns.isEmpty && pendingReturn==nil)
     print("PASS: single, double (one Return down/up), triple, slow pair, focus, secure, disabled, readonly, modifiers, movement, disconnect, tap + hold, stale request")
 
     resetCase();doubleEnabled=false;tap();tap();precondition(returns.isEmpty);doubleEnabled=true
@@ -459,7 +831,8 @@ let app=NSApplication.shared
 app.setActivationPolicy(.accessory)
 let manager=IOHIDManagerCreate(kCFAllocatorDefault,0)
 IOHIDManagerSetDeviceMatching(manager,["DeviceUsagePage":1,"DeviceUsage":2] as CFDictionary)
-IOHIDManagerSetInputValueMatching(manager,["ElementUsagePage":9] as CFDictionary)
+func updateHIDMatching(){IOHIDManagerSetInputValueMatching(manager,["ElementUsagePage":9,"ElementUsage":Int(trigger)] as CFDictionary)}
+updateHIDMatching()
 IOHIDManagerRegisterInputValueCallback(manager,{_,status,_,value in
     guard status==0 else {return}
     let element=IOHIDValueGetElement(value)
@@ -473,7 +846,7 @@ let lockFD=Darwin.open(lockPath,O_CREAT|O_RDWR|O_NOFOLLOW,0o600)
 var locked=false, scheduled=false, state="正在初始化"
 func disconnect(){
     resetInput("停止监听")
-    running=false;removeGate()
+    running=false;gate.syncConfig();removeGate()
     if scheduled {IOHIDManagerUnscheduleFromRunLoop(manager,CFRunLoopGetMain(),CFRunLoopMode.defaultMode.rawValue);IOHIDManagerClose(manager,0);scheduled=false}
 }
 func reconnect(_ access:AccessState = .read()){
@@ -484,11 +857,13 @@ func reconnect(_ access:AccessState = .read()){
         state = access.count==2 ? "按键模拟尚未生效，请退出并重新打开应用" : access.title;return
     }
     if !running {
+        updateHIDMatching()
         IOHIDManagerScheduleWithRunLoop(manager,CFRunLoopGetMain(),CFRunLoopMode.defaultMode.rawValue);scheduled=true
         guard IOHIDManagerOpen(manager,0)==kIOReturnSuccess else {disconnect();state="鼠标监听失败，请退出重开";return}
         running=true
     }
-    if paused || !protect || trigger != 3 {removeGate()} else {installGate()}
+    gate.syncConfig()
+    refreshGestureTools(force:true)
     state=paused ? "已暂停" : "已启用"
 }
 final class MenuController:NSObject,NSApplicationDelegate,NSMenuDelegate {
@@ -500,12 +875,26 @@ final class MenuController:NSObject,NSApplicationDelegate,NSMenuDelegate {
     private let still=IconArt.status(-1),stopped=IconArt.status(-2),alertIcon=IconArt.status(-3)
     private let wave=IconArt.frames.indices.map{IconArt.status($0)}
     var observers=[NSObjectProtocol]()
+    var distObservers=[NSObjectProtocol]()
+    private var runningAppsObservation:NSKeyValueObservation?
     func applicationDidFinishLaunching(_ notification:Notification){
+        if !locked {locked=lockFD>=0 && flock(lockFD,LOCK_EX|LOCK_NB)==0}
+        if !locked,let bundleId=Bundle.main.bundleIdentifier,
+           let existing=NSRunningApplication.runningApplications(withBundleIdentifier:bundleId).first(where:{$0.processIdentifier != getpid()}){
+            existing.activate(options:[.activateIgnoringOtherApps])
+            let targetURL=existing.bundleURL ?? Bundle.main.bundleURL
+            NSWorkspace.shared.openApplication(at:targetURL,configuration:.init()){_,_ in DispatchQueue.main.async{exit(0)}}
+            DispatchQueue.main.asyncAfter(deadline:.now()+1.0){exit(0)}
+            return
+        }
         status=NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
         menu.autoenablesItems=false;menu.delegate=self;status.menu=menu
         for name in [NSWorkspace.willSleepNotification,NSWorkspace.sessionDidResignActiveNotification,NSWorkspace.screensDidSleepNotification] {
             observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName:name,object:nil,queue:.main){_ in resetInput("休眠或锁屏")})
         }
+        runningAppsObservation=observeRunningApps{refreshGestureTools()}
+        observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.didActivateApplicationNotification,object:nil,queue:.main){_ in cancelClicks()})
+        distObservers.append(DistributedNotificationCenter.default().addObserver(forName:Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),object:nil,queue:.main){[weak self] _ in self?.refreshIcon()})
         reconnect();refreshIcon()
         if !running {showAccess()} else if !prefs.bool(forKey:"DidShowVoiceSettingsV2") {
             prefs.set(true,forKey:"DidShowVoiceSettingsV2");DispatchQueue.main.async { [weak self] in if !active && owner==nil {self?.setupVoice()} }
@@ -518,8 +907,10 @@ final class MenuController:NSObject,NSApplicationDelegate,NSMenuDelegate {
         guard let button=status?.button else{return}
         pulse?.invalidate();pulse=nil;frame=0
         let speaking=(active || voiceSettings?.trying == true) && running && !paused
-        button.image = !running ? alertIcon : (paused ? stopped : (speaking ? wave[0] : still))
-        let description="VoiceButton · "+(speaking ? "语音快捷键已按下" : state)
+        let missing=running && !paused && selectedVoiceKey() == nil
+        button.image = (!running || missing) ? alertIcon : (paused ? stopped : (speaking ? wave[0] : still))
+        let statusText=speaking ? "语音快捷键已按下" : (missing ? "当前输入源未配置" : state)
+        let description="VoiceButton · "+statusText
         button.toolTip=description;button.setAccessibilityLabel(description)
         guard speaking,!NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else{return}
         let timer=Timer(timeInterval:0.095,repeats:true){[weak self] timer in
@@ -546,7 +937,10 @@ final class MenuController:NSObject,NSApplicationDelegate,NSMenuDelegate {
         item("语音工具与快捷键…",#selector(setupVoice))
         menu.addItem(.separator());item(paused ? "继续使用" : "暂停所有手势",#selector(togglePause))
         item("中键听写时防光标回跳",#selector(toggleProtection),nil,protect)
-        if protect && trigger==3 && running && !paused && gatePort==nil {item("系统中键过滤不可用，仅尝试光标保护")}
+        if protect && trigger==3 && running && !paused && !gate.isInstalled {
+            if let other=gestureTools.names.sorted().first {item("检测到 \(other)，已自动改用纯光标纠偏以防手势冲突")}
+            else {item("系统中键过滤不可用，仅尝试光标保护")}
+        }
         item("双击发送 Enter",#selector(toggleDouble),nil,doubleEnabled)
         item("访达空白区域听写并复制",#selector(toggleFinder),nil,finderEnabled)
         options("触发键",[("滚轮中键",3),("侧键 4",4),("侧键 5",5)],Int(trigger),#selector(changeButton(_:)))
@@ -571,8 +965,8 @@ final class MenuController:NSObject,NSApplicationDelegate,NSMenuDelegate {
     @objc func toggleProtection(){resetInput("更改光标保护");protect.toggle();prefs.set(protect,forKey:"guardCaret");reconnect()}
     @objc func toggleDouble(){resetInput("更改设置");doubleEnabled.toggle();prefs.set(doubleEnabled,forKey:"double")}
     @objc func toggleFinder(){resetInput("更改设置");finderEnabled.toggle();prefs.set(finderEnabled,forKey:"finder")}
-    @objc func changeButton(_ row:NSMenuItem){resetInput("切换按键");trigger=UInt32(row.tag);prefs.set(row.tag,forKey:"trigger");reconnect()}
-    @objc func changeHold(_ row:NSMenuItem){resetInput("切换时长");threshold=Double(row.tag)/1000;prefs.set(row.tag,forKey:"hold")}
+    @objc func changeButton(_ row:NSMenuItem){resetInput("切换按键");trigger=UInt32(row.tag);prefs.set(row.tag,forKey:"trigger");updateHIDMatching();reconnect()}
+    @objc func changeHold(_ row:NSMenuItem){resetInput("切换时长");threshold=Double(row.tag)/1000;prefs.set(row.tag,forKey:"hold");gate.syncConfig()}
     @objc func toggleLogin(){
         let service=SMAppService.mainApp
         do {
@@ -596,7 +990,14 @@ final class MenuController:NSObject,NSApplicationDelegate,NSMenuDelegate {
         if a.runModal() == .alertSecondButtonReturn {showAccess()}
     }
     @objc func quitApp(){app.terminate(nil)}
-    func applicationWillTerminate(_ notification:Notification){pulse?.invalidate();disconnect()}
+    func applicationWillTerminate(_ notification:Notification){
+        runningAppsObservation?.invalidate();runningAppsObservation=nil
+        pulse?.invalidate()
+        for t in observers {NSWorkspace.shared.notificationCenter.removeObserver(t)}
+        for t in distObservers {DistributedNotificationCenter.default().removeObserver(t)}
+        observers.removeAll();distObservers.removeAll()
+        disconnect()
+    }
 }
 let delegate=MenuController();app.delegate=delegate
 let signals=[SIGINT,SIGTERM,SIGHUP].map { n -> DispatchSourceSignal in
