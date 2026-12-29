@@ -26,6 +26,7 @@ assert.equal(defaults.doubleEnabled,rules.defaults.doubleEnter);
 assert.equal(rules.interaction.sendOnRelease,false);
 assert.equal(rules.interaction.restoreMiddleAfterHold,false);
 assert.equal(rules.interaction.voiceLimitMs,null);
+assert.equal(rules.capture.replaceChangedClipboard,false);
 assert.equal(rules.defaults.launchAtLogin,false);
 const includes=(source,needle)=>assert.ok(source.includes(needle),'Baseline drift: '+needle);
 includes(config,'Holds={'+rules.holdChoicesMs.join(',')+'}');
@@ -34,11 +35,10 @@ includes(config,'Hold='+defaults.holdMs+',Button='+rules.defaults.mouseButton);
 includes(engine,'dispatchAt=t+'+defaults.recheckMs);
 includes(engine,'coolUntil=t+'+defaults.cooldownMs);
 includes(engine,'tailUntil=t+'+rules.interaction.tailGuardMs);
-// Resolve either literals or the named limits used by the capture scheduler.
+// Compare each native scheduler against the shared limits, in its own units.
 for(const [field,name,key] of [['quiet','QuietMs','quietMs'],['elapsed','MinAfterUpMs','minAfterUpMs'],['elapsed','SettleTimeoutMs','settleTimeoutMs']]){
-  if(engine.includes(field+'>='+name)){
-    assert.match(engine,new RegExp('\\b'+name+'\\s*=\\s*'+rules.capture[key]+'\\b'));
-  }else includes(engine,field+'>='+rules.capture[key]);
+  includes(engine,field+'>='+name);
+  assert.match(engine,new RegExp('\\b'+name+'\\s*=\\s*'+rules.capture[key]+'\\b'));
 }
 const ico='Assets\\VoiceButton.ico';
 includes(text('apps/windows/build.ps1'),'/win32icon:$root\\'+ico);
@@ -130,6 +130,11 @@ includes(main,'"hold":'+defaults.holdMs+',"trigger":'+rules.defaults.mouseButton
 includes(main,'testing ? '+defaults.doubleMs/1000+' :');
 includes(main,'blockedUntil=released+'+defaults.cooldownMs/1000);
 includes(main,'deadline:.now()+'+defaults.recheckMs/1000+')');
+const captureLimits=main.match(/struct CaptureWait\s*\{([^}]*)/s)?.[1] ?? '';
+for(const [name,key] of [['quiet','quietMs'],['minAfterUp','minAfterUpMs'],['timeout','settleTimeoutMs']]){
+  const value=captureLimits.match(new RegExp('\\b'+name+'\\s*=\\s*([0-9.]+)'))?.[1];
+  assert.equal(Number(value)*1000,rules.capture[key],'macOS capture '+name);
+}
 console.log('OK: '+target.baseline+' reference icon, status frames, settings, permissions, menu, gesture defaults.');
 for(const platform of ['windows','macos']){
   const folder='releases/'+platform+'/';
