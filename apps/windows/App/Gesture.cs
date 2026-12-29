@@ -4,8 +4,8 @@ namespace VoiceButton {
 // Only monotonically increasing timestamps enter this state machine. It has one owner thread.
 internal sealed class Target {
     public IntPtr Window,Focus,Hit; public int Pid; public uint Layout; public long Revision;
-    public string Id=""; public bool Valid,Edit,Voice,Shell,Selection=true,Compose,Busy,OverEditor;
-    public bool Editor {get{return Valid&&Layout!=0&&Edit&&!Compose&&!Busy&&!Selection&&OverEditor&&Id.Length!=0;}}
+    public string Id=""; public bool Valid,Edit,Voice,Shell,Selection=true,Compose,UnknownComposition,Busy,OverEditor;
+    public bool Editor {get{return Valid&&Layout!=0&&Edit&&!Compose&&!UnknownComposition&&!Busy&&!Selection&&OverEditor&&Id.Length!=0;}}
     public bool Same(Target b){return b!=null && Window==b.Window && Focus==b.Focus && Pid==b.Pid && Layout==b.Layout && Revision==b.Revision && Id==b.Id;}
     public bool SameClick(Target b){return b!=null && Window==b.Window && Focus==b.Focus && Pid==b.Pid && Layout==b.Layout && Revision==b.Revision && Hit==b.Hit && !b.Busy;}
     public Target Copy(){return (Target)MemberwiseClone();}
@@ -18,17 +18,17 @@ internal interface IEffects {
 }
 internal sealed class Gesture {
     public int Hold=180,DoubleMs=400; public bool AllowDouble=true,Guard=true;
-    readonly IEffects fx; Stroke press,first,send; bool longPress,speaking,moved,second;
-    long dispatchAt,coolUntil,tailUntil; public long Ticket {get;private set;}
+    readonly IEffects fx; Stroke press,first,send,otherTap; bool longPress,speaking,moved,second;
+    long dispatchAt,coolUntil,tailUntil,holdFrom; public long Ticket {get;private set;}
     public bool Active {get{return press!=null;}} public bool Speaking {get{return speaking;}}
     public int Device {get{return press!=null?press.Device:first!=null?first.Device:send!=null?send.Device:0;}}
     public bool Pending {get{return Active||first!=null||send!=null;}}
     public bool NeedsTarget(long t){
-        return press!=null&&!longPress&&t-press.At>=Hold ||
+        return press!=null&&!longPress&&t-holdFrom>=Hold ||
             first!=null&&!Active&&t-first.At>DoubleMs || send!=null&&t>=dispatchAt;
     }
     public Gesture(IEffects effects){fx=effects;}
-    void CancelFirst(){first=null;second=false;}
+    void CancelFirst(){first=otherTap=null;second=false;}
     void Disarm(){Ticket++;send=null;fx.Invalidate();}
     public void Reset(){Disarm();CancelFirst();press=null;longPress=moved=false;coolUntil=tailUntil=0;bool live=speaking;speaking=false;if(live)fx.End(false);}
     public bool AffectedByRemoval(int dev){
@@ -39,30 +39,50 @@ internal sealed class Gesture {
         if(Active){if(press.Device!=device)Reset();return;}
         Disarm();if(f==null||f.Busy){CancelFirst();return;}
         press=new Stroke{At=t,Point=p,Device=device,T=f,Limit=tolerance,Marked=Guard&&t<tailUntil,Passthrough=passthrough};
-        moved=false;longPress=false;
+        moved=false;longPress=false;holdFrom=t;
         second=first!=null && AllowDouble && t>=coolUntil && t>=first.At && t-first.At<=DoubleMs && device>0 && first.Device==device && first.Near(p) && first.T.Same(f) && f.Editor;
-        if(!second && first!=null){var old=first;CancelFirst();if(old.T.SameClick(f)&&old.Near(p))fx.Click(old);}
+        if(!second && first!=null){
+            var old=first;CancelFirst();
+            if(old.T.SameClick(f)&&old.Near(p)){
+                // A second mouse cannot finish a double. Wait until it is
+                // released before restoring the first click, never during a hold.
+                if(device>0&&old.Device!=device&&f.Editor&&old.T.Same(f))otherTap=old;
+                else fx.Click(old);
+            }
+        }
     }
     public void Move(Point p){if(press!=null&&!press.Near(p))moved=true;
         if(first!=null&&!first.Near(p))CancelFirst();if(send!=null&&!send.Near(p))Disarm();}
     public void NoDouble(){CancelFirst();Disarm();if(press!=null)press.T.OverEditor=false;}
+    public void DelayedDown(long t){
+        if(press==null||longPress)return;
+        holdFrom=t;NoDouble();
+    }
+    public void Injected(){
+        if(press!=null)NoDouble();
+        else Disarm();
+    }
     public void Interfere(){CancelFirst();Disarm();if(press!=null){moved=true;if(!longPress)press.Marked=true;}}
     public void Tick(long t,Point p,Target f){
         Move(p);
-        if(press!=null && !longPress && t-press.At>=Hold){
+        if(press!=null && !longPress && t-holdFrom>=Hold){
             longPress=true;CancelFirst();
             if(!moved && !press.Marked && f!=null && !f.Busy && f.Valid && f.Voice && !f.Compose && press.T.Same(f))speaking=fx.Begin(press);
         }
         if(first!=null&&!Active&&t-first.At>DoubleMs){var s=first;CancelFirst();if(s.T.SameClick(f)&&s.Near(p))fx.Click(s);}
         if(send!=null&&t>=dispatchAt){var s=send;send=null;if(!Active && AllowDouble && t-dispatchAt<200 && s.T.Same(f)&&f.Editor&&s.Near(p))fx.Return(s,Ticket,t);}
     }
-    public void Up(long t,Point p,int device,Target f){
+    public void Up(long t,Point p,int device,Target f,long pressedAt=-1){
         if(press==null)return;
         if(device!=press.Device){Reset();return;}
         var s=press;press=null;bool live=speaking;speaking=false;
-        if(longPress||t-s.At>=Hold||t<s.At||s.Marked){CancelFirst();longPress=false;if(live){if(Guard)tailUntil=t+100;fx.End(true);}return;}
+        if(longPress||t-(pressedAt<0?s.At:pressedAt)>=Hold||t<s.At||s.Marked){CancelFirst();longPress=false;if(live){if(Guard)tailUntil=t+100;fx.End(true);}return;}
         if(moved||!s.Near(p)||!s.T.SameClick(f)){CancelFirst();return;}
         if(!AllowDouble || device==0 || !s.T.Editor || !s.T.Same(f) || !f.Editor){CancelFirst();fx.Click(s);return;}
+        if(otherTap!=null){
+            var old=otherTap;otherTap=null;
+            if(old.T.SameClick(f)&&old.Near(p))fx.Click(old);
+        }
         if(t<coolUntil||s.At<coolUntil){CancelFirst();return;}
         if(second&&first!=null&&first.Near(p)){CancelFirst();coolUntil=t+450;dispatchAt=t+45;send=s;return;}
         first=s;

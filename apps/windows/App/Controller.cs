@@ -169,14 +169,16 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
             while((s=matcher.Next(now,gesture.Speaking))!=null){
                 if(s.Generation!=source.CurrentGeneration)continue;
                 if(s.Type==SignalType.Move){gesture.Move(s.Point);continue;}
+                if(s.Type==SignalType.DelayedDown){gesture.DelayedDown(s.At);continue;}
+                if(s.Type==SignalType.Injected){gesture.Injected();continue;}
                 if(s.Type==SignalType.Interfered||s.Type==SignalType.Ime){gesture.Interfere();continue;}
                 if(s.Device>0)m.Matched++;
                 if(s.Down){if(now-s.At>350||!probe.Matches(s.Target)||N.Busy(CurrentKey)){Reset("等待过久或焦点变化",false);break;}
                     double dpi=N.GetDpiForWindow(s.Target.Window);gesture.Down(s.At,s.Point,s.Device,s.Target,Math.Max(10,dpi/9.6),s.Passthrough);}
                 else{int id=gesture.Speaking?gesture.Device:s.Device;
-                    if(!gesture.Speaking&&id==0&&gesture.Device!=0){gesture.NoDouble();id=gesture.Device;}
+                    if(!gesture.Speaking&&(id==0||gesture.Device==0)){gesture.NoDouble();id=gesture.Device;}
                     // An active hold ends unconditionally. Release before any new probe.
-                    gesture.Up(s.At,s.Point,id,gesture.Speaking?null:probe.Current(s.Point,CurrentKey));}
+                    gesture.Up(s.At,s.Point,id,gesture.Speaking?null:probe.Current(s.Point,CurrentKey),s.PressedAt);}
             }
             Point pt;if((gesture.Pending||verify!=null)&&N.GetCursorPos(out pt)){
 #if LOCAL_PIPELINE
@@ -272,8 +274,11 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
     public void Return(Stroke s,long id,long at){if(!source.EventsOk||!m.RawOk||source.Captured!=0||s.Device==0||panel!=null)return;
         ticket=id;verify=s;verifyBy=at+175;pass=probe.Request();}
     void TryReturn(Point pt,long now){var s=verify;if(now>verifyBy||now-recentUp>300||source.Captured!=0||ticket!=gesture.Ticket||lastInput==0||Access.LastInput()!=lastInput){verify=null;return;}
-        if(probe.Latest.Pass<pass)return;verify=null;var t=probe.Current(pt,CurrentKey);
-        if(!cfg.Double||!MouseReady||!EventsReady||!t.Editor||!s.T.Same(t)||!s.Near(pt)||!probe.Matches(t)||N.Busy(CurrentKey)||probe.Composing(t.Focus)||N.Held(cfg.Button==3?4:cfg.Button+1))return;
+        if(probe.Latest.Pass<pass)return;verify=null;
+        // Current reads the live composition state again. Editor requires
+        // both the refreshed snapshot and this final read to be conclusive.
+        var t=probe.Current(pt,CurrentKey);
+        if(!cfg.Double||!MouseReady||!EventsReady||!t.Editor||!s.T.Same(t)||!s.Near(pt)||!probe.Matches(t)||N.Busy(CurrentKey)||N.Held(cfg.Button==3?4:cfg.Button+1))return;
 
 #if LOCAL_PIPELINE
         last=LocalEnter()?
