@@ -137,7 +137,12 @@ internal sealed class ProcCache {
 }
 internal sealed class View {
     public Target T=new Target();public Rectangle Rect;public long Start;public int Pass;public string Why="等待确认焦点";
-    public bool Native;
+    public bool Native,DirectEditor;
+    public bool OwnsChange(IntPtr window,int obj,int child){
+        // OBJID_CLIENT, CHILDID_SELF. A virtual child sharing a host HWND
+        // cannot be identified from this notification alone.
+        return window!=IntPtr.Zero&&window==T.Focus&&obj==-4&&child==0&&DirectEditor&&T.Valid&&T.Edit;
+    }
     public Target At(Point pt){
         var f=T.Copy();f.Hit=N.WindowFromPoint(pt);
         // A UIA rectangle may include a native scrollbar or be overlaid
@@ -206,6 +211,7 @@ internal sealed class Probe:IDisposable {
     static CacheRequest FocusProperties(){
         var request=new CacheRequest{TreeScope=TreeScope.Element,TreeFilter=Automation.RawViewCondition};
         request.Add(AutomationElement.ProcessIdProperty);
+        request.Add(AutomationElement.NativeWindowHandleProperty);
         request.Add(AutomationElement.ControlTypeProperty);
         request.Add(AutomationElement.HasKeyboardFocusProperty);
         request.Add(AutomationElement.IsEnabledProperty);
@@ -359,6 +365,7 @@ internal sealed class Probe:IDisposable {
         }
         t.Edit=Rules.Writable(a.IsEnabled,a.IsKeyboardFocusable&&focused,a.IsPassword,textRole,ro,tr);
         if(embedded)SetWebRoute(t,role,a.ProcessId);
+        v.DirectEditor=t.Edit&&(native||new IntPtr(a.NativeWindowHandle)==t.Focus);
         if(explorer&&!t.Edit){v.Why="资源管理器焦点不明，原样放行";return;}
         // Other non-editable locations use only the configured native IME shortcut.
         t.Voice=t.Edit||!explorer&&!local;

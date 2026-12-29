@@ -111,7 +111,41 @@ internal partial class Tests {
             return t.pairs;
         }finally{t.sink.Dispose();}
     }
+    static void CheckEditorChanges(){
+        var view=new View{DirectEditor=true,T=new Target{Focus=(IntPtr)42,Valid=true,Edit=true}};
+        Check("editor accepts only its own client change",view.OwnsChange((IntPtr)42,-4,0)&&
+            !view.OwnsChange((IntPtr)43,-4,0)&&!view.OwnsChange((IntPtr)42,-6,0)&&
+            !view.OwnsChange((IntPtr)42,-4,1)&&!view.OwnsChange(IntPtr.Zero,-4,0));
+        view.DirectEditor=false;
+        Check("no attribution to virtual child sharing HWND",!view.OwnsChange((IntPtr)42,-4,0));
+        view.DirectEditor=true;view.T.Valid=false;
+        Check("no attribution without verified editor",!view.OwnsChange((IntPtr)42,-4,0));
+        foreach(int when in new[]{30,80,140,190})foreach(string who in new[]{"same","sibling","new revision","new runtime id"}){
+            var t=new Tests();t.Start(new Map());
+            try{
+                var changed=t.f.Copy();
+                if(who=="sibling")changed.Focus=(IntPtr)7;
+                if(who=="new revision")changed.Revision++;
+                if(who=="new runtime id")changed.Id="another";
+                foreach(int at in new[]{0,30,50,80,120,140,170,190}){
+                    t.Advance(at);
+                    if(at==0||at==120)t.g.Down(at,t.p,1,t.f.Copy(),10);
+                    if(at==50||at==170)t.g.Up(at,t.p,1,t.f.Copy());
+                    if(at==when)t.g.EditorChanged(changed);
+                }
+                t.Advance(850);
+                Check("edit "+who+" at "+when,t.pairs==(who=="same"?0:1)&&!t.g.Pending&&t.sink.Downs==t.sink.Ups);
+            }finally{t.sink.Dispose();}
+        }
+        var single=new Tests();single.Start(new Map{{"doubleEnabled",false}});
+        try{
+            single.g.Down(0,single.p,1,single.f.Copy(),10);single.g.EditorChanged(single.f.Copy());
+            single.g.Up(50,single.p,1,single.f.Copy());
+            Check("single click unaffected with double disabled",single.sink.Downs==1&&single.sink.Ups==1&&single.pairs==0);
+        }finally{single.sink.Dispose();}
+    }
     static void CheckDoubleClick(){
+        CheckEditorChanges();
         foreach(bool utility in new[]{false,true})foreach(bool rawFirst in new[]{false,true}){
             int paired=0,total=0;
             for(int i=0;i<4;i++)for(int lag=0;lag<=Matcher.PairMs;lag++){

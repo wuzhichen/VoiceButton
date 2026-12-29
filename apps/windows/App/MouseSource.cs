@@ -6,7 +6,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 namespace VoiceButton {
-internal enum SignalType { Down,Up,RawDown,RawUp,Cancel,Interfered,Move,Removed,Ready,Focus,Ime,DelayedDown,Injected,Unidentified }
+internal enum SignalType { Down,Up,RawDown,RawUp,Cancel,Interfered,Move,Removed,Ready,Focus,Ime,DelayedDown,Injected,Unidentified,EditorChanged }
 internal sealed class Signal {
     public SignalType Type; public int Device,Generation; public Point Point;public Target Target;public long At;public IntPtr Window;public bool Passthrough;
     // At orders deliveries and dispatch checks. NativeAt measures the
@@ -179,7 +179,8 @@ internal sealed partial class MouseSource:NativeWindow,IDisposable {
     public const int Inbox=0x8001;
     public readonly ConcurrentQueue<Signal> Queue=new ConcurrentQueue<Signal>();
     readonly IntPtr owner;readonly Probe probe;readonly Metrics stats;readonly Thread thread;readonly N.Hook callback;readonly N.EventProc changes;
-    IntPtr hook,fg,focus,ime;public volatile bool Enabled,GestureInput,Protect;public volatile int Button=3,Key=165,Hold=180; int Generation;public int CurrentGeneration{get{return Volatile.Read(ref Generation);}}public volatile int Captured;
+    const uint ValueChange=0x800e; // EVENT_OBJECT_VALUECHANGE
+    IntPtr hook,fg,focus,ime,value;public volatile bool Enabled,GestureInput,Protect;public volatile int Button=3,Key=165,Hold=180; int Generation;public int CurrentGeneration{get{return Volatile.Read(ref Generation);}}public volatile int Captured;
     public volatile bool EventsOk;public volatile int Error;
     volatile bool closing;bool gate;int gatedButton;int gateGeneration;bool mouseDown;bool discardOldUp;int oldButton;
     // Watch only the two released presses that could still form a pair.
@@ -234,6 +235,14 @@ internal sealed partial class MouseSource:NativeWindow,IDisposable {
     void Notify(SignalType type){Send(new Signal{Type=type,Generation=Volatile.Read(ref Generation),At=N.Now});}
     void OnEvent(IntPtr h,uint evt,IntPtr w,int obj,int child,uint tid,uint stamp){
         if(closing)return;
+        if(evt==ValueChange){
+            // WinEvent supplies object identity only. Never query a value,
+            // infer a key, or treat a sibling's update as an edit here.
+            var view=probe.Latest;
+            if(view.OwnsChange(w,obj,child)&&probe.Matches(view.T))
+                Send(new Signal{Type=SignalType.EditorChanged,Target=view.T,Generation=CurrentGeneration,At=N.Now});
+            return;
+        }
         if(evt==3||evt==0x8005){if(evt==3)probe.ClearIme();probe.Changed();Send(new Signal{Type=SignalType.Focus,Window=N.GetForegroundWindow(),Generation=Volatile.Read(ref Generation),At=N.Now});}
         if(evt>=0x8027&&evt<=0x8029){if(evt!=0x8029)probe.Ime(evt==0x8027);Notify(SignalType.Ime);}
     }
@@ -244,11 +253,13 @@ internal sealed partial class MouseSource:NativeWindow,IDisposable {
         stats.RawOk=N.RegisterMouse(Handle);hook=N.SetWindowsHookEx(14,callback,N.GetModuleHandle(null),0);
         if(hook==IntPtr.Zero)Error=Marshal.GetLastWin32Error();stats.HookOk=hook!=IntPtr.Zero;
         fg=N.SetWinEventHook(3,3,IntPtr.Zero,changes,0,0,0);focus=N.SetWinEventHook(0x8005,0x8005,IntPtr.Zero,changes,0,0,0);
-        ime=N.SetWinEventHook(0x8027,0x8029,IntPtr.Zero,changes,0,0,0);EventsOk=fg!=IntPtr.Zero&&focus!=IntPtr.Zero&&ime!=IntPtr.Zero;
+        ime=N.SetWinEventHook(0x8027,0x8029,IntPtr.Zero,changes,0,0,0);
+        value=N.SetWinEventHook(ValueChange,ValueChange,IntPtr.Zero,changes,0,0,0);
+        EventsOk=fg!=IntPtr.Zero&&focus!=IntPtr.Zero&&ime!=IntPtr.Zero&&value!=IntPtr.Zero;
         Notify(SignalType.Ready);if(!closing)Application.Run();
     }catch(Exception){Error=-1;Notify(SignalType.Cancel);}finally{
         Enabled=false;if(releaseTimer!=null)releaseTimer.Dispose();if(hook!=IntPtr.Zero)N.UnhookWindowsHookEx(hook);if(stats.RawOk)N.RegisterMouse(IntPtr.Zero);
-        foreach(IntPtr e in new[]{fg,focus,ime})if(e!=IntPtr.Zero)N.UnhookWinEvent(e);
+        foreach(IntPtr e in new[]{fg,focus,ime,value})if(e!=IntPtr.Zero)N.UnhookWinEvent(e);
         if(Handle!=IntPtr.Zero)DestroyHandle();stats.HookOk=false;stats.RawOk=false;
     }}
     public void Dispose(){Enabled=false;closing=true;IntPtr h=Handle;if(h!=IntPtr.Zero)N.PostMessage(h,0x8002,IntPtr.Zero,IntPtr.Zero);if(thread!=null)thread.Join(750);}
