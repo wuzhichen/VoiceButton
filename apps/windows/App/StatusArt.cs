@@ -45,6 +45,10 @@ internal static class StatusArt {
             try{using(var icon=Icon.FromHandle(h))return (Icon)icon.Clone();}finally{N.DestroyIcon(h);}
         }
     }
+    public static string Tooltip(string text){
+        string title="VoiceButton · "+(text??"");
+        return title.Length<=63?title:title.Substring(0,62)+"…";
+    }
 }
 internal sealed partial class Controller {
     readonly Timer pulse=new Timer{Interval=StatusArt.FrameMs};
@@ -61,18 +65,20 @@ internal sealed partial class Controller {
         var old=icons;icons=fresh;ink=color;
         if(old!=null){RefreshTray();foreach(var icon in old)icon.Dispose();}
     }
-    void DisposeArt(){pulse.Dispose();foreach(var icon in icons)icon.Dispose();}
+    void DisposeArt(){pulse.Dispose();if(icons!=null)foreach(var icon in icons)icon.Dispose();}
     void RefreshTray(){
         if(tray==null||exiting)return;
+        var current=CurrentChord;
+        var active=output.ActiveChord;
         bool speaking=output.Owned!=0&&(gesture.Speaking||testing||panel!=null);
-        bool missing=CurrentKey==0;
+        bool missing=current==null;
         bool attention=output.Dirty&&!speaking||Available!=2||locked||asleep||missing;
         if(!speaking||!animate)frame=0;
         pulse.Enabled=speaking&&animate;
         int state=speaking?frame:paused?-2:attention?-3:-1;
         tray.Icon=icons[state+3];
-        string text=speaking?"听写中 · "+N.KeyName(output.Owned):paused?"已暂停":missing?"当前输入源未配置":attention?"监听或按键异常，请检查":N.ButtonName(cfg.Button)+" · "+cfg.Hold+" ms · "+N.KeyName(CurrentKey);
-        string title="VoiceButton · "+text;
+        string text=speaking?"听写中 · "+(active!=null?active.ToString():N.KeyName(output.Owned)):paused?"已暂停":missing?"当前输入源未配置":attention?"监听或按键异常，请检查":N.ButtonName(cfg.Button)+" · "+cfg.Hold+" ms · "+current;
+        string title=StatusArt.Tooltip(text);
         if(tray.Text!=title)tray.Text=title;
     }
 }

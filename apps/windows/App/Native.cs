@@ -33,6 +33,7 @@ internal static class N {
     [DllImport("user32.dll")] public static extern bool UnhookWinEvent(IntPtr h);
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr GetModuleHandle(string s);
     [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int k);
+    [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint code,uint mapType);
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point p);
     [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point p);
     [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr window,uint what);
@@ -60,13 +61,27 @@ internal static class N {
         try {int len;var s=new StringBuilder(64);return GetUserObjectInformation(d,2,s,128,out len) && s.ToString().Equals("Default",StringComparison.OrdinalIgnoreCase);}finally{CloseDesktop(d);}}
     public static string Class(IntPtr h){var b=new StringBuilder(256);GetClassName(h,b,256);return b.ToString();}
     public static bool Held(int key){return (GetAsyncKeyState(key)&0x8000)!=0;}
+    public static bool HeldAll(int[] keys){
+        if(keys==null||keys.Length==0)return false;
+        for(int i=0;i<keys.Length;i++)if(keys[i]==0||!Held(keys[i]))return false;
+        return true;
+    }
     public static bool Busy(int target,bool allowLeft=false){return Held(16)||Held(17)||Held(18)||Held(91)||Held(92)||(target!=0&&Held(target))||Held(13)||(!allowLeft&&Held(1))||Held(2);}
     public static int Button(int msg,uint data){if(msg==0x207||msg==0x208)return 3;if(msg==0x20b||msg==0x20c)return (data>>16)==1?4:5;return 0;}
     public static string ButtonName(int b){return b==3?"滚轮中键":"侧键 "+b;}
     public static string KeyName(int k){switch(k){case 0:return "未配置";case 160:return "左 Shift";case 162:return "左 Ctrl";case 164:return "左 Alt";case 32:return "空格";case 165:return "右 Alt";case 163:return "右 Ctrl";case 161:return "右 Shift";default:return ((Keys)k).ToString();}}
+    public static string ChordName(int[] keys){
+        if(keys==null||keys.Length==0)return KeyName(0);
+        if(keys.Length==1)return KeyName(keys[0]);
+        var parts=new string[keys.Length];
+        for(int i=0;i<keys.Length;i++)parts[i]=KeyName(keys[i]);
+        return String.Join(" + ",parts);
+    }
     public static INPUT Key(int key,bool down,bool scan){INPUT a=new INPUT();a.type=1;var k=new KInput();
-        k.scan=(ushort)(key==165?0x38:key==163?0x1d:key==161?0x36:key==13?0x1c:0);
-        bool byScan=scan&&k.scan!=0;k.vk=(ushort)(byScan?0:key);k.flags=(uint)((key==165||key==163?1:0)|(down?0:2)|(byScan?8:0)); k.extra=Tag;a.u.k=k;return a;}
+        ushort fixedScan=(ushort)(key==165?0x38:key==163?0x1d:key==161?0x36:key==13?0x1c:0);
+        bool byScan=scan&&fixedScan!=0;
+        k.scan=fixedScan!=0?fixedScan:(ushort)(key>0?(MapVirtualKey((uint)key,0)&0xFF):0);
+        k.vk=(ushort)(byScan?0:key);k.flags=(uint)((key==165||key==163?1:0)|(down?0:2)|(byScan?8:0)); k.extra=Tag;a.u.k=k;return a;}
     public static INPUT Mouse(int b,bool down){INPUT a=new INPUT(); a.u.m.flags=(uint)(b==3?(down?0x20:0x40):(down?0x80:0x100));a.u.m.data=(uint)(b==3?0:b-3);a.u.m.extra=Tag;return a;}
     public static uint Send(params INPUT[] inputs){return SendInput((uint)inputs.Length,inputs,Size);}
     public static IntPtr Focus(IntPtr w,out int pid){uint tid=GetWindowThreadProcessId(w,out pid);var g=new GUI();g.size=Marshal.SizeOf(g);return tid!=0 && GetGUIThreadInfo(tid,ref g) && (g.flags&0x1e)==0?g.focus:IntPtr.Zero;}

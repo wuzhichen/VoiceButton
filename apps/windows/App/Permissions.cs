@@ -44,7 +44,7 @@ internal sealed partial class Controller {
     int Available {get{return (MouseReady?1:0)+(EventsReady?1:0);}}
     void ShowAccess(){
         if(exiting||panel!=null||output.Dirty)return;
-        if(access==null||access.IsDisposed)access=new Permissions(()=>MouseReady,()=>EventsReady,()=>paused,Connect,ShowDiag);
+        if(access==null||access.IsDisposed){Look.Refresh();access=new Permissions(()=>MouseReady,()=>EventsReady,()=>paused,Connect,ShowDiag);}
         access.Show();access.WindowState=FormWindowState.Normal;access.Activate();
     }
 }

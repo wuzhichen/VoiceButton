@@ -10,7 +10,7 @@ internal sealed class Target {
     public bool SameClick(Target b){return b!=null && Window==b.Window && Focus==b.Focus && Pid==b.Pid && Layout==b.Layout && Revision==b.Revision && Hit==b.Hit && !b.Busy;}
     public Target Copy(){return (Target)MemberwiseClone();}
 }
-internal sealed class Stroke { public long At; public int Device; public Point Point; public Target T; public double Limit=10; public bool Marked;
+internal sealed class Stroke { public long At; public int Device; public Point Point; public Target T; public double Limit=10; public bool Marked,Passthrough;
     public bool Near(Point p){double x=p.X-(double)Point.X,y=p.Y-(double)Point.Y;return x*x+y*y<=Limit*Limit;}
 }
 internal interface IEffects {
@@ -23,15 +23,19 @@ internal sealed class Gesture {
     public bool Active {get{return press!=null;}} public bool Speaking {get{return speaking;}}
     public int Device {get{return press!=null?press.Device:first!=null?first.Device:send!=null?send.Device:0;}}
     public bool Pending {get{return Active||first!=null||send!=null;}}
+    public bool NeedsTarget(long t){
+        return press!=null&&!longPress&&t-press.At>=Hold ||
+            first!=null&&!Active&&t-first.At>DoubleMs || send!=null&&t>=dispatchAt;
+    }
     public Gesture(IEffects effects){fx=effects;}
     void CancelFirst(){first=null;second=false;}
     void Disarm(){Ticket++;send=null;fx.Invalidate();}
     public void Reset(){Disarm();CancelFirst();press=null;longPress=moved=false;coolUntil=tailUntil=0;bool live=speaking;speaking=false;if(live)fx.End(false);}
     public void Detach(int dev){if(dev==0||Device==dev||first!=null&&first.Device==dev)Reset();}
-    public void Down(long t,Point p,int device,Target f,double tolerance){
+    public void Down(long t,Point p,int device,Target f,double tolerance,bool passthrough=false){
         if(Active){if(press.Device!=device)Reset();return;}
         Disarm();if(f==null||f.Busy){CancelFirst();return;}
-        press=new Stroke{At=t,Point=p,Device=device,T=f,Limit=tolerance,Marked=Guard&&t<tailUntil};
+        press=new Stroke{At=t,Point=p,Device=device,T=f,Limit=tolerance,Marked=Guard&&t<tailUntil,Passthrough=passthrough};
         moved=false;longPress=false;
         second=first!=null && AllowDouble && t>=coolUntil && t>=first.At && t-first.At<=DoubleMs && device>0 && first.Device==device && first.Near(p) && first.T.Same(f) && f.Editor;
         if(!second && first!=null){var old=first;CancelFirst();if(old.T.SameClick(f)&&old.Near(p))fx.Click(old);}
@@ -44,7 +48,7 @@ internal sealed class Gesture {
         Move(p);
         if(press!=null && !longPress && t-press.At>=Hold){
             longPress=true;CancelFirst();
-            if(!press.Marked && f!=null && !f.Busy && f.Valid && f.Voice && !f.Compose && press.T.Same(f))speaking=fx.Begin(press);
+            if(!moved && !press.Marked && f!=null && !f.Busy && f.Valid && f.Voice && !f.Compose && press.T.Same(f))speaking=fx.Begin(press);
         }
         if(first!=null&&!Active&&t-first.At>DoubleMs){var s=first;CancelFirst();if(s.T.SameClick(f)&&s.Near(p))fx.Click(s);}
         if(send!=null&&t>=dispatchAt){var s=send;send=null;if(!Active && AllowDouble && t-dispatchAt<200 && s.T.Same(f)&&f.Editor&&s.Near(p))fx.Return(s,Ticket,t);}
@@ -63,12 +67,18 @@ internal sealed class Gesture {
 }
 internal enum Settle { Wait,Copy,Manual,Close }
 internal static class Rules {
+    internal const int QuietMs=650,MinAfterUpMs=850,SettleTimeoutMs=8000;
+    public static long CheckAt(long released,long changed){
+        return Math.Min(released+SettleTimeoutMs,Math.Max(released+MinAfterUpMs,changed+QuietMs));
+    }
     public static Settle Finish(bool text,bool marked,long quiet,long elapsed,uint initial,uint current){
-        if(text&&!marked&&quiet>=650&&elapsed>=850)return initial!=0&&initial==current?Settle.Copy:Settle.Manual;
-        if(elapsed>=8000)return text||marked?Settle.Manual:Settle.Close;
+        if(text&&!marked&&quiet>=QuietMs&&elapsed>=MinAfterUpMs&&elapsed-quiet<=SettleTimeoutMs-QuietMs)
+            return initial!=0&&initial==current?Settle.Copy:Settle.Manual;
+        if(elapsed>=SettleTimeoutMs)return text||marked?Settle.Manual:Settle.Close;
         return Settle.Wait;
     }
-    public static bool Fresh(long now,long start){return now>=start&&now-start<=300;}
+    internal const int FreshMs=300;
+    public static bool Fresh(long now,long start){return now>=start&&now-start<=FreshMs;}
     public static bool Writable(bool enabled,bool focused,bool password,bool textRole,bool? readOnly,bool? textReadOnly){
         return enabled&&focused&&!password&&textRole&&readOnly!=true&&textReadOnly!=true&&(readOnly==false||textReadOnly==false);
     }
