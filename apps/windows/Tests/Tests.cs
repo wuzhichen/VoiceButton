@@ -8,6 +8,76 @@ using System.Windows.Forms;
 using Role=System.Windows.Automation.ControlType;
 using Map=System.Collections.Generic.Dictionary<string,object>;
 namespace VoiceButton {
+// Test-only constructor. No window handle, hook, background thread or OS input.
+// Feed the production hook/Raw Input routing decisions, not pre-filtered clicks.
+internal sealed partial class MouseSource {
+    MouseSource(bool protect,bool valid){
+        stats=new Metrics{RawOk=true,HookOk=true};
+        cursor=()=>Point.Empty;
+        targetAt=(point,now)=>valid?new Target{Valid=true,Voice=true}:null;
+        GestureInput=true;Protect=protect;Enabled=true;
+    }
+    bool HookEdge(bool down,long time){return RouteButton(down?0x207:0x208,3,Point.Empty,time);}
+    void RawEdge(bool down,long time){
+        var r=new N.Raw{flags=(ushort)(down?0x10:0x20)};
+        r.h.device=(IntPtr)5;RouteRaw(r,time);
+    }
+    bool Feed(string order,bool down,long time){
+        bool blocked=true;
+        foreach(char c in order){
+            if(c=='H')blocked&=HookEdge(down,time);
+            else RawEdge(down,time);
+            time++;
+        }
+        return blocked;
+    }
+    Signal DrainEdges(Matcher match,long at,bool speaking){
+        Signal s;
+        while(Queue.TryDequeue(out s))match.Add(s);
+        var edge=match.Next(at,speaking);
+        return match.Pending?null:edge;
+    }
+    internal static void CheckRoutes(Action<string,bool> check){
+        string[] orders={"H","R","HR","RH"};
+        foreach(string down in orders)foreach(string up in orders){
+            using(var source=new MouseSource(true,true)){
+                var match=new Matcher();
+                bool protectedDown=source.Feed(down,true,100)&&source.Captured==1;
+                var start=source.DrainEdges(match,135,false);
+                bool live=source.middle.BlockInjected(true,320)&&source.middle.BlockInjected(false,321);
+                // The capture window can turn off new presses while we own the up.
+                source.Enabled=false;
+                bool protectedUp=source.Feed(up,false,400)&&source.Captured==0;
+                var end=source.DrainEdges(match,405,true);
+                bool tail=source.middle.BlockInjected(true,430)&&source.middle.BlockInjected(false,550);
+                check("protected hook/raw "+down+" -> "+up,protectedDown&&protectedUp&&live&&tail&&
+                    start!=null&&start.Type==SignalType.Down&&!start.Passthrough&&
+                    end!=null&&end.Type==SignalType.Up&&!end.Passthrough&&
+                    (down!="H"||start.Device==0)&&(up!="H"||end.Device==0));
+            }
+        }
+        using(var source=new MouseSource(false,true)){
+            bool delivered=!source.HookEdge(true,100);
+            source.RawEdge(true,102);
+            delivered&=!source.HookEdge(false,160);
+            source.RawEdge(false,162);
+            var edges=source.Queue.ToArray();
+            check("unprotected utility delivers native click without replay",delivered&&source.Captured==0&&
+                edges.Length==2&&edges[0].Passthrough&&edges[1].Passthrough);
+        }
+        using(var source=new MouseSource(true,false)){
+            bool delivered=!source.HookEdge(true,100);
+            source.RawEdge(true,104);
+            delivered&=!source.HookEdge(false,180);
+            check("unknown target still passes through",delivered&&source.Captured==0&&!source.middle.BlockInjected(true,190));
+        }
+        using(var source=new MouseSource(true,true)){
+            bool first=source.HookEdge(true,100)&&source.HookEdge(false,360);
+            bool late=source.HookEdge(true,459)&&source.HookEdge(false,510);
+            check("tail up blocked beyond the boundary without a second gesture",first&&late&&source.Queue.Count==2);
+        }
+    }
+}
 // Isolate the production release path from mouse hooks, the desktop and personal settings.
 internal sealed partial class Controller {
     internal Controller(Capture local,Output simulated){
@@ -124,6 +194,7 @@ internal class Tests:IEffects {
             !MiddleProtection.NeedsRawPress(true,true,4,false,60,-1));
     }
     static void Extra(string dir){
+        MouseSource.CheckRoutes(Check);
         CheckMiddleProtection();
         Check("x64 INPUT / RAWINPUT / header / mouse hook layout",N.Size==40&&Marshal.SizeOf(typeof(N.Raw))==48&&N.HeadSize==24&&Marshal.SizeOf(typeof(N.MouseLL))==32);
         using(var popup=new ContextMenuStrip{Font=new Font("Microsoft YaHei UI",9.5f)}){
