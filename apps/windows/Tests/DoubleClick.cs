@@ -5,6 +5,30 @@ using Map=System.Collections.Generic.Dictionary<string,object>;
 
 namespace VoiceButton {
 internal sealed partial class MouseSource {
+    // A tool may replay a complete injected click immediately after a
+    // physical one. Keep an independently stamped zero-device Raw copy.
+    void ToolCopy(string kind,int now,int released,bool rawFirst){
+        if(kind=="late")released+=31;
+        if(kind=="first only"&&released>200||kind=="second only"&&released<200)return;
+        if(kind=="partial second"&&released>200)kind="partial";
+        int offset=now-released;
+        if(offset<6||offset>9)return;
+        bool raw=(offset%2==0)==rawFirst,down=offset<8;
+        uint stamp=(uint)(released+1000+(down?6:8));
+        if(kind=="bad time"&&raw&&!down)stamp--;
+        if(kind=="stale time")stamp-=70;
+        if(kind=="before release")stamp-=10;
+        if(kind=="backward up"&&!down)stamp-=3;
+        if(kind=="reverse raw"&&raw)down=!down;
+        if(kind=="no time")stamp=0;
+        if(kind=="no hook"&&!raw||kind=="no raw"&&raw||kind=="partial"&&raw&&!down)return;
+        if(raw){
+            var r=new N.Raw{flags=(ushort)(down?0x10:0x20),extra=kind=="bad extra"?1u:0u};
+            if(kind=="device copy")r.h.device=(IntPtr)5;
+            RouteRaw(r,now,stamp);
+            if(kind=="extra raw"&&down)RouteRaw(r,now,stamp);
+        }else InjectedMiddle(down,now,stamp,0,kind=="off point"?new Point(1,1):Point.Empty);
+    }
     // Pump at every millisecond, including before the second channel arrives.
     // A batch-only test would hide a shorter timeout in Matcher.Next.
     internal static List<Signal> DoubleTrace(bool utility,bool rawFirst,int lateEdge,int lag,string extra,
@@ -31,6 +55,13 @@ internal sealed partial class MouseSource {
                     bool down=i%2==0;int at=times[i],delay=lateEdge==i?lag:1;
                     uint stamp=(uint)(1000+at);
                     int device=extra=="unknown edge "+i?0:5;
+                    if(extra=="tool missing "+i)device=0;
+                    if(extra=="tool other mouse"&&i>=2)device=8;
+                    if(extra=="tool single"&&i>=2)continue;
+                    if(extra=="tool raw alone"&&i>=2){
+                        if(now==at)source.RawEdge(down,now,5,stamp);
+                        continue;
+                    }
                     if(now==at){
                         if(rawFirst)source.RawEdge(down,now,device,stamp);
                         else source.HookEdge(down,now,stamp);
@@ -52,6 +83,11 @@ internal sealed partial class MouseSource {
                 }
                 if(now==230&&extra=="unknown down")source.RawEdge(false,now,0);
                 if(now==230&&extra=="other raw tap")source.RawEdge(false,now,8);
+                if(extra.StartsWith("tool ",StringComparison.Ordinal)){
+                    string kind=extra.Substring(5);
+                    source.ToolCopy(kind,now,times[1],rawFirst);
+                    if(kind!="raw alone")source.ToolCopy(kind,now,times[3],rawFirst);
+                }
                 if(now==210&&extra=="gap"||now==350&&extra=="after up"||now==210&&extra=="boundary"){
                     if(source.WatchingMotion(now))source.ObserveMove(new Point(extra=="boundary"?10:11,0),now);
                     if(source.WatchingMotion(now+1))source.ObserveMove(Point.Empty,now+1);
@@ -92,12 +128,12 @@ internal partial class Tests {
                 switch(s.Type){
                     case SignalType.Down:
                         t.f=s.Target.Copy();
-                        t.g.Down(s.EventAt,s.Point,s.Device,s.Target,10,s.Passthrough);
+                        t.g.Down(s.EventAt,s.Point,s.Device,s.Target,10,s.Passthrough,s.Timed);
                         if(s.At>s.EventAt+1)t.g.DelayedDown(s.At);
                         break;
                     case SignalType.Up:t.g.Up(s.At,s.Point,s.Device,t.f.Copy(),s.Duration,false,s.Target);break;
                     case SignalType.DelayedDown:t.g.DelayedDown(s.At);break;
-                    case SignalType.Interfered:case SignalType.Ime:t.g.Interfere();break;
+                    case SignalType.Interfered:case SignalType.Unavailable:case SignalType.Ime:t.g.Interfere();break;
                     case SignalType.Injected:t.g.Injected();break;
                     case SignalType.Unidentified:t.g.NoDouble();break;
                     case SignalType.Move:t.g.Move(s.Point);break;
@@ -144,8 +180,63 @@ internal partial class Tests {
             Check("single click unaffected with double disabled",single.sink.Downs==1&&single.sink.Ups==1&&single.pairs==0);
         }finally{single.sink.Dispose();}
     }
+    static void CheckReports(){
+        foreach(string kind in new[]{"valid","slow","editor","unknown","composing","selection","no stamp","unknown down","unknown up",
+            "different device","drag","gap motion","hold","expired","focus","interference","unknown during press","IME at recheck"}){
+            var t=new Tests();t.Start(new Map());
+            try{
+                t.f.Id="private runtime id";
+                t.f.Edit=kind!="editor";
+                t.f.UnknownComposition=kind=="unknown";
+                t.f.Compose=kind=="composing";
+                t.f.Selection=kind=="selection";
+                int gap=kind=="slow"?401:kind=="expired"?2001:170;
+                t.g.Down(0,t.p,kind=="unknown down"?0:1,t.f.Copy(),10,false,kind!="no stamp");
+                if(kind=="drag")t.g.Move(new Point(11,0));
+                if(kind=="unknown during press")t.g.NoDouble();
+                t.Advance(55);t.g.Up(55,t.p,kind=="unknown up"?0:1,t.f.Copy());
+                if(kind=="gap motion")t.g.Move(new Point(11,0));
+                if(kind=="focus")t.f.Revision++;
+                if(kind=="interference")t.g.Interfere();
+                t.Advance(gap);int device=kind=="different device"?2:1;
+                t.g.Down(gap,t.p,device,t.f.Copy(),10,false,true);
+                int up=gap+(kind=="hold"?190:55);
+                t.Advance(up);t.g.Up(up,t.p,device,t.f.Copy());
+                if(kind=="IME at recheck")t.f.UnknownComposition=true;
+                t.Advance(up+70);
+                string result=t.g.Report.Text??"";
+                bool timed=kind=="valid"||kind=="slow"||kind=="editor"||kind=="unknown"||
+                    kind=="composing"||kind=="selection"||kind=="IME at recheck";
+                bool ok=result.Contains(" ms · ")==timed&&!result.Contains(t.f.Id);
+                if(kind=="slow")ok&=result=="401 ms · 间隔超过 400 ms";
+                if(kind=="editor")ok&=result=="170 ms · 无法确认可编辑状态";
+                if(kind=="unknown"||kind=="IME at recheck")ok&=result=="170 ms · 组字状态未知";
+                if(kind=="selection")ok&=result=="170 ms · 有选区或选区未知";
+                if(kind=="composing")ok&=result=="170 ms · 正在组字";
+                if(kind=="valid"||kind=="no stamp")ok&=t.pairs==1;
+                else ok&=t.pairs==0;
+                Check("recent double "+kind,ok);
+            }finally{t.sink.Dispose();}
+        }
+    }
     static void CheckDoubleClick(){
         CheckEditorChanges();
+        CheckReports();
+        foreach(bool rawFirst in new[]{false,true}){
+            foreach(string kind in new[]{"exact","first only","second only","bad time","bad extra","no time","no hook","no raw","partial","device copy","off point",
+                "before release","backward up","reverse raw",
+                "late","stale time","partial second","extra raw","raw alone","single","other mouse","missing 0","missing 1","missing 2","missing 3"}){
+                int sent=ReplayDouble(true,rawFirst,-1,0,"tool "+kind);
+                bool valid=kind=="exact"||kind=="first only"||kind=="second only";
+                Check("protected tool copy "+kind+" raw first="+rawFirst+" sent="+sent,sent==(valid?1:0));
+            }
+            foreach(int interval in new[]{125,170,250,400,401}){
+                int sent=ReplayDouble(true,rawFirst,-1,0,"tool exact",interval);
+                Check("protected tool copy interval="+interval+" raw first="+rawFirst+" sent="+sent,sent==(interval<=400?1:0));
+            }
+            Check("unprotected injected pair stays an interruption raw first="+rawFirst,
+                ReplayDouble(false,rawFirst,-1,0,"tool exact")==0);
+        }
         foreach(bool utility in new[]{false,true})foreach(bool rawFirst in new[]{false,true}){
             int paired=0,total=0;
             for(int i=0;i<4;i++)for(int lag=0;lag<=Matcher.PairMs;lag++){

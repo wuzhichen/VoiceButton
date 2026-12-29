@@ -4,7 +4,9 @@ using System.Drawing;
 using System.Windows.Forms;
 namespace VoiceButton {
 internal static class Pipeline {
-    [STAThread] static void Main(){Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);if(Array.IndexOf(Environment.GetCommandLineArgs(),"--origin")>=0){
+    [STAThread] static void Main(){Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
+    if(N.LocalWindow&&Array.IndexOf(Environment.GetCommandLineArgs(),"--external-editor")>=0){ExternalEditor.Run();return;}
+    if(Array.IndexOf(Environment.GetCommandLineArgs(),"--origin")>=0){
         using(var f=new Form{Text="VoiceButton · 离线焦点来源"})
         using(var clock=new Timer{Interval=5000}){
             f.Controls.Add(new LocalEdit{Dock=DockStyle.Fill});
@@ -32,6 +34,7 @@ internal sealed partial class Controller {
         return (uint)events.Length;
     }
     void Complete(bool ok,string message){
+        CloseExternal();
         if(countHook!=IntPtr.Zero){N.UnhookWinEvent(countHook);countHook=IntPtr.Zero;}
         if(sibling!=null)sibling.Dispose();
         if(origin!=null){if(!origin.HasExited)origin.CloseMainWindow();origin.Dispose();}
@@ -99,13 +102,16 @@ internal sealed partial class Controller {
             case 16:
                 bool ok=clientEvents>=3&&siblingEvents>0&&afterEdit==initialReturns&&afterSibling==afterEdit+1&&
                     diag.Editor.Returns==afterSibling&&voice==2&&ended==2&&!gesture.Speaking&&!output.Dirty;
-                Complete(ok,primaryReport+" same="+(afterEdit-initialReturns)+" other="+(afterSibling-afterEdit)+
-                    " valueEvents="+ownEvents+"/"+siblingEvents+" client="+clientEvents+" editHold="+(voice-1)+"/"+(ended-1));
+                string summary=primaryReport+" same="+(afterEdit-initialReturns)+" other="+(afterSibling-afterEdit)+
+                    " valueEvents="+ownEvents+"/"+siblingEvents+" client="+clientEvents+" editHold="+(voice-1)+"/"+(ended-1);
+                if(ok)BeginDriverCheck(summary);else Complete(false,summary);
                 break;
         }
     }
     void Simulate(){if(diag.IsDisposed||exiting){steps.Stop();return;}long elapsed=N.Now-started;
         if(phase==17){ValueChecks(elapsed);return;}
+        if(phase==18){RunExternal(elapsed);return;}
+        if(phase==19){RunDriverCheck(elapsed);return;}
         if(phase==0){if(elapsed>3500){Complete(false,"focus timeout");return;}if(elapsed<350||!m.HookOk||!probe.Latest.T.Valid||!diag.Editor.Focused)return;
             paused=false;cfg.Double=true;cfg.Hold=180;cfg.Button=3;Apply();source.Enabled=false;
             center=diag.Editor.PointToScreen(new Point(16,16));if(!probe.Current(center,cfg.Key).Editor){last="测试中止：练习框未获得可编辑焦点";Complete(false,last);return;}phase++;started=N.Now;return;}
@@ -149,7 +155,7 @@ internal sealed partial class Controller {
         if(phase==9){if(a.Target.Pid!=origin.Id){Complete(false,"origin changed");return;}a.Target.Shell=true;}
         var b=new Signal{Type=down?SignalType.RawDown:SignalType.RawUp,Generation=source.CurrentGeneration,At=N.Now,Device=6};
         source.Queue.Enqueue(down?a:b);source.Queue.Enqueue(down?b:a);Drain();}
-    bool LocalClick(){if(diag.IsDisposed||!diag.Editor.Focused)return false;SendMessage(diag.Editor.Handle,0x207,(IntPtr)16,IntPtr.Zero);SendMessage(diag.Editor.Handle,0x208,IntPtr.Zero,IntPtr.Zero);return true;}
-    bool LocalEnter(){if(diag.IsDisposed||!diag.Editor.Focused)return false;N.PostMessage(diag.Editor.Handle,0x100,(IntPtr)13,(IntPtr)1);N.PostMessage(diag.Editor.Handle,0x101,(IntPtr)13,(IntPtr)unchecked((int)0xc0000001));return true;}
+    bool LocalClick(){if(phase==18)return ReceiveExternal(false);if(diag.IsDisposed||!diag.Editor.Focused)return false;SendMessage(diag.Editor.Handle,0x207,(IntPtr)16,IntPtr.Zero);SendMessage(diag.Editor.Handle,0x208,IntPtr.Zero,IntPtr.Zero);return true;}
+    bool LocalEnter(){if(phase==18)return ReceiveExternal(true);if(diag.IsDisposed||!diag.Editor.Focused)return false;N.PostMessage(diag.Editor.Handle,0x100,(IntPtr)13,(IntPtr)1);N.PostMessage(diag.Editor.Handle,0x101,(IntPtr)13,(IntPtr)unchecked((int)0xc0000001));return true;}
 }
 }

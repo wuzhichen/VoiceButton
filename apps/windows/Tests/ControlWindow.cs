@@ -19,6 +19,12 @@ internal static partial class N {
             throw new InvalidOperationException("Expected a local test form.");
         fixture=owner.Handle;
     }
+    public static bool UseTestChild(System.Diagnostics.Process child){
+        int pid;child.Refresh();var h=child.MainWindowHandle;
+        if(!LocalWindow||h==IntPtr.Zero||GetWindowThreadProcessId(h,out pid)==0||pid!=child.Id||
+            !String.Equals(child.MainModule.FileName,Application.ExecutablePath,StringComparison.OrdinalIgnoreCase))return false;
+        fixture=h;return true;
+    }
     public static IntPtr GetForegroundWindow(){return LocalWindow?fixture:DesktopForeground();}
     public static IntPtr WindowFromPoint(Point pt){
         if(!LocalWindow)return DesktopHit(pt);
