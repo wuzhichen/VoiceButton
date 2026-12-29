@@ -43,8 +43,7 @@ enum AXMetadata {
         return result
     }
     // A provider can omit a range in a successful batch, yet answer an
-    // individual request. Missing data, malformed values and timeouts never
-    // mean that there is no selection or composition.
+    // individual request. Retry before treating a marked range as unavailable.
     static func inputRanges(_ node:AXUIElement)->Values? {
         let keys=[selectionKey,selectionsKey,markedKey,legacyMarkedKey]
         guard let values=read(node,keys) else{return nil}
@@ -66,15 +65,18 @@ enum AXMetadata {
         guard r.location>=0,r.location != NSNotFound,r.length<=Int.max-r.location else{return nil}
         return r
     }
-    static func markedLength(_ values:Values)->Int? {
-        let lengths=[markedKey,legacyMarkedKey].compactMap {values[$0]}
-        guard !lengths.isEmpty else{return nil}
-        var length=0
-        for value in lengths {
-            guard let r=range(value,marked:true) else{return nil}
-            length=max(length,r.length)
+    enum Composition {case unavailable, clear, active, invalid}
+    static func composition(_ values:Values)->Composition {
+        // Absence is allowed only for an otherwise verified double click.
+        // A malformed response is not absence. Either key can veto a send.
+        var state=Composition.unavailable
+        for key in [markedKey,legacyMarkedKey] {
+            guard let value=values[key] else{continue}
+            guard let r=range(value,marked:true) else{state = .invalid;continue}
+            if r.length>0 {return .active}
+            if state == .unavailable {state = .clear}
         }
-        return length
+        return state
     }
     static func selection(_ values:Values)->CFRange? {
         let single=range(values[selectionKey])
@@ -122,10 +124,16 @@ enum AXMetadata {
         let empty=rangeValue(0,0),busy=rangeValue(3,1),absent=failure(.attributeUnsupported)
         let keys=[selectionKey,markedKey,legacyMarkedKey]
         let normal=decode(keys,[empty,empty,absent])!
-        precondition(range(normal[selectionKey])?.length==0 && markedLength(normal)==0)
-        precondition(markedLength(decode(keys,[empty,absent,empty])!)==0)
-        precondition(markedLength(decode(keys,[empty,empty,busy])!)==1)
-        precondition(markedLength(decode(keys,[empty,NSNull(),absent])!)==nil)
+        precondition(range(normal[selectionKey])?.length==0 && composition(normal) == .clear)
+        precondition(composition(decode(keys,[empty,absent,empty])!) == .clear)
+        precondition(composition(decode(keys,[empty,empty,busy])!) == .active)
+        precondition(composition(decode(keys,[empty,busy,empty])!) == .active)
+        precondition(composition(decode(keys,[empty,NSNull(),absent])!) == .unavailable)
+        precondition(composition(decode(keys,[empty,absent,failure(.noValue)])!) == .unavailable)
+        precondition(composition([markedKey:rangeValue(2,-1)]) == .invalid)
+        precondition(composition([markedKey:NSNumber(value:0),legacyMarkedKey:empty]) == .invalid)
+        precondition(composition([markedKey:empty,legacyMarkedKey:NSNumber(value:0)]) == .invalid)
+        precondition(composition([markedKey:NSNumber(value:0),legacyMarkedKey:busy]) == .active)
         precondition(decode(keys,[empty,empty,failure(.cannotComplete)])==nil)
         precondition(decode(keys,[empty,empty])==nil && range(NSNumber(value:0))==nil)
         precondition(range(rangeValue(-1,0))==nil && range(rangeValue(0,-1))==nil)
@@ -135,9 +143,10 @@ enum AXMetadata {
             precondition(missing == [markedKey,legacyMarkedKey])
             return [markedKey:empty]
         }!
-        precondition(selection(filled)?.length==0 && markedLength(filled)==0)
+        precondition(selection(filled)?.length==0 && composition(filled) == .clear)
         precondition(completeRanges(partial){_ in nil} == nil)
-        precondition(markedLength(completeRanges(partial){_ in [:]}!) == nil)
+        precondition(composition(completeRanges(partial){_ in [:]}!) == .unavailable)
+        precondition(composition(completeRanges(partial){_ in [legacyMarkedKey:busy]}!) == .active)
         precondition(selection([selectionKey:empty,selectionsKey:[busy] as NSArray]) == nil)
         precondition(selection([selectionsKey:[empty,empty] as NSArray]) == nil)
         precondition(selection([selectionKey:empty,selectionsKey:[empty] as NSArray])?.length==0)

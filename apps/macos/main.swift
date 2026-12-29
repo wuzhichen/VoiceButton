@@ -127,7 +127,8 @@ struct PendingReturn {let first:Click;let click:Click;let token:Int;let released
 var first:Click?,press:Click?,blockedUntil=0.0
 var pendingReturn:PendingReturn?
 let clickMonitor=ClickFocusMonitor()
-var simFocus:pid_t=1,simPoint=CGPoint.zero,simEditable=true,simBusy=false,simSelection=0,simMarked=0,returns:[Int64]=[]
+var simFocus:pid_t=1,simPoint=CGPoint.zero,simEditable=true,simBusy=false,simSelection=0,returns:[Int64]=[]
+var simComposition=AXMetadata.Composition.clear
 var simOverEditor=true,simInterruptedAt = -Double.infinity
 let excludedBundles:Set<String>=[
     "com.apple.Terminal","com.googlecode.iterm2","com.mitchellh.ghostty","dev.warp.Warp-Stable",
@@ -146,8 +147,8 @@ func asNode(_ value:CFTypeRef?)->AXUIElement? {
     guard let value=value, CFGetTypeID(value)==AXUIElementGetTypeID() else {return nil}
     return (value as! AXUIElement)
 }
-func permitsReturn(_ selectedLen:Int?,_ markedLen:Int?)->Bool {
-    selectedLen==0 && markedLen==0
+func permitsReturn(_ selectedLen:Int?,_ composition:AXMetadata.Composition)->Bool {
+    selectedLen==0 && (composition == .clear || composition == .unavailable)
 }
 func frontPID()->pid_t? {
     guard capture==nil,!IsSecureEventInputEnabled(),let app=NSWorkspace.shared.frontmostApplication,
@@ -584,17 +585,17 @@ func editorBlockReason(_ el:AXUIElement,caret:ClickCaret)->String? {
     guard editable(el) else{return editorUnavailable(el,"未发送：无法确认可编辑文本框")}
     guard let values=AXMetadata.inputRanges(el) else{return "未发送：无法读取选区或组字状态"}
     let selected=AXMetadata.selection(values)
-    let marked=AXMetadata.markedLength(values)
-    if let m=marked,m>0 {return "未发送：输入法组字中"}
+    let composition=AXMetadata.composition(values)
+    if composition == .active {return "未发送：输入法组字中"}
     if let s=selected,s.length>0 {return "未发送：存在选中文字"}
     guard let selection=selected else{return "未发送：无法确认单一插入点"}
-    guard permitsReturn(selection.length,marked) else{return "未发送：无法确认输入法组字状态"}
+    guard permitsReturn(selection.length,composition) else{return "未发送：输入法组字范围无效"}
     guard caret.accepts(selection.location) else{return "未发送：光标位置已变化"}
     return nil
 }
 func returnBlockReason(_ click:Click,at point:CGPoint)->String? {
     if testing {
-        guard simOverEditor,simEditable,permitsReturn(simSelection,simMarked) else{return "未发送"}
+        guard simOverEditor,simEditable,permitsReturn(simSelection,simComposition) else{return "未发送"}
         #if VECTOR_TESTS
         if let editor=offlineEditor {return editorBlockReason(editor,caret:click.caret)}
         #endif
@@ -987,12 +988,15 @@ if testing {
     input(1,3,true);start(generation);stop("休眠");precondition(testEvents==[true,false,true,false,true,false])
 
     func tap(_ device:UInt32=1){input(device,3,true);clock+=0.065;input(device,3,false);clock+=0.055}
-    func resetCase(){clock+=1;cancelClicks();simFocus=1;simEditable=true;simBusy=false;simSelection=0;simMarked=0;simPoint = .zero;returns=[]}
+    func resetCase(){clock+=1;cancelClicks();simFocus=1;simEditable=true;simBusy=false;simSelection=0;simComposition = .clear;simPoint = .zero;returns=[]}
     precondition(permits("AXTextArea","",true,true) && permits("AXTextField","",true,true))
     precondition(!permits("AXTextField","AXSecureTextField",true,true) && !permits("AXButton","",true,true))
     precondition(!permits("AXTextArea","",true,false) && !permits("AXTextArea","",false,true))
-    precondition(permitsReturn(0,0) && !permitsReturn(nil,nil) && !permitsReturn(3,0) && !permitsReturn(0,2) && !permitsReturn(1,1))
-    precondition(!permitsReturn(nil,0) && !permitsReturn(0,nil) && !permitsReturn(-1,0) && !permitsReturn(0,-1))
+    for state:AXMetadata.Composition in [.clear,.unavailable,.active,.invalid] {
+        precondition(!permitsReturn(nil,state) && !permitsReturn(-1,state) && !permitsReturn(1,state))
+    }
+    precondition(permitsReturn(0,.clear) && permitsReturn(0,.unavailable))
+    precondition(!permitsReturn(0,.active) && !permitsReturn(0,.invalid))
     for id in ["com.apple.Terminal","com.github.wez.wezterm","com.1password.1password","com.microsoft.rdc.macos"] {precondition(isExcludedBundle(id))}
     precondition(!isExcludedBundle("com.apple.TextEdit"))
     var timing=TapTiming()
@@ -1016,7 +1020,11 @@ if testing {
     print("PASS: physical short-tap intervals, cancelled pair feedback, stable caret, resets after holds and device changes")
     resetCase();tap();precondition(returns.isEmpty);tap();precondition(returns==[36,-36]);tap();tap();precondition(returns==[36,-36])
     resetCase();simSelection=4;tap();tap();precondition(returns.isEmpty)
-    resetCase();simMarked=2;tap();tap();precondition(returns.isEmpty)
+    resetCase();simComposition = .unavailable;tap();tap();precondition(returns==[36,-36])
+    resetCase();simComposition = .unavailable;tap();simComposition = .active;tap();precondition(returns.isEmpty)
+    resetCase();simComposition = .active;tap();simComposition = .unavailable;tap();precondition(returns.isEmpty)
+    resetCase();simComposition = .invalid;tap();tap();precondition(returns.isEmpty)
+    print("PASS: unavailable composition alone allows one Return, active or malformed composition still blocked")
     resetCase();tap();clock+=0.55;tap();precondition(returns.isEmpty)
     resetCase();tap();simFocus=2;tap();precondition(returns.isEmpty)
     resetCase();tap();input(1,3,true);simFocus=2;clock+=0.06;input(1,3,false);precondition(returns.isEmpty)

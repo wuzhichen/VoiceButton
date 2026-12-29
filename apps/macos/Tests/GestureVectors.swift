@@ -20,9 +20,9 @@ func runVectors() throws {
         cancelClicks(); clearGate(); testEvents = []; returns = []
         simFocus = 1; simPoint = .zero; simBusy = initial["physicalAlt"] as? Bool ?? false
         simSelection = initial["selection"] as? Bool == true ? 1 : 0
-        simMarked = initial["composing"] as? Bool == true ? 1 : 0
+        let idle: AXMetadata.Composition = initial["unknownComposition"] as? Bool == true ? .unavailable : .clear
+        simComposition = initial["composing"] as? Bool == true ? .active : idle
         if initial["unknownSelection"] as? Bool == true { simSelection = -1 }
-        if initial["unknownComposition"] as? Bool == true { simMarked = -1 }
         simOverEditor = initial["overEditor"] as? Bool ?? true
         simInterruptedAt = -.infinity
         simEditable = permits("AXTextField", initial["password"] as? Bool == true ? "AXSecureTextField" : "", true, initial["editable"] as! Bool)
@@ -50,7 +50,7 @@ func runVectors() throws {
                 let mouse = arg as! String
                 input(mouse == device ? 1 : (mouse == "?" ? 0 : 2), trigger, down)
             case "selection": simSelection = arg as! Bool ? 1 : 0
-            case "composition": simMarked = arg as! Bool ? 1 : 0
+            case "composition": simComposition = arg as! Bool ? .active : idle
             case "interrupt": simInterruptedAt = clock
             case "focus":
                 cancelClicks()
@@ -98,7 +98,7 @@ private func runHIDTimingTrials() {
         cancelClicks(); blockedUntil = 0; clock = 0; running = true; paused = false
         doubleEnabled = true; simPoint = .zero; simFocus = 1; simEditable = true
         simBusy = false; simOverEditor = true; simInterruptedAt = -.infinity
-        simSelection = 0; simMarked = 0; returns = []; testEvents = []
+        simSelection = 0; simComposition = .clear; returns = []; testEvents = []
     }
     func finish(_ allowed: Bool) {
         clock += 0.045
