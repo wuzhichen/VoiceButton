@@ -6,7 +6,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 namespace VoiceButton {
-internal enum SignalType { Down,Up,RawDown,RawUp,Cancel,Interfered,Move,Removed,Ready,Focus,Ime,DelayedDown,Injected }
+internal enum SignalType { Down,Up,RawDown,RawUp,Cancel,Interfered,Move,Removed,Ready,Focus,Ime,DelayedDown,Injected,Unidentified }
 internal sealed class Signal {
     public SignalType Type; public int Device,Generation; public Point Point;public Target Target;public long At;public IntPtr Window;public bool Passthrough;
     // At orders deliveries and dispatch checks. NativeAt measures the
@@ -21,7 +21,9 @@ internal sealed class Signal {
 internal sealed class Matcher {
     internal const int PairMs=35,ReleaseGraceMs=125;
     readonly List<Signal> raw=new List<Signal>();readonly Queue<Signal> edges=new Queue<Signal>();
-    public bool Pending{get{return edges.Count!=0;}}
+    // A raw-first down may be the second press at the double-click limit.
+    // Do not restore the first click until its hook has had a chance to arrive.
+    public bool Pending{get{return edges.Count!=0||raw.Exists(r=>r.Down);}}
     public void Clear(){raw.Clear();edges.Clear();}
     public bool DeviceRemoved(int device){
         // Keep an unrelated press and its Raw Input identity together. An
@@ -34,8 +36,18 @@ internal sealed class Matcher {
         return false;
     }
     public void Add(Signal s){if(s.Type==SignalType.RawDown||s.Type==SignalType.RawUp){if(raw.Count<24)raw.Add(s);}else edges.Enqueue(s);}
+    static bool Matches(Signal r,Signal e){return r.Down==e.Down&&e.Generation==r.Generation&&
+        Math.Abs(e.At-r.At)<=PairMs&&Math.Abs(e.EventAt-r.EventAt)<=PairMs;}
     public Signal Next(long now,bool release){
-        for(int i=raw.Count-1;i>=0;i--)if(now-raw[i].At>110)raw.RemoveAt(i);
+        for(int i=raw.Count-1;i>=0;i--){
+            var packet=raw[i];
+            if(!packet.Down){if(now-packet.At>ReleaseGraceMs)raw.RemoveAt(i);continue;}
+            if(now-packet.At<=PairMs||edges.Count!=0&&edges.Peek().At-packet.At<=PairMs)continue;
+            // No corresponding hook. A different press happened between
+            // taps, so discard its identity and any previous candidate.
+            raw.RemoveAt(i);
+            return new Signal{Type=SignalType.Unidentified,Generation=packet.Generation,At=packet.At};
+        }
         if(edges.Count==0)return null;var e=edges.Peek();
         // Motion and interruptions follow the press even while that press
         // awaits a Raw Input identity. They must never consume a raw packet.
@@ -53,10 +65,20 @@ internal sealed class Matcher {
             }else if(edges.Count==1&&now-e.At<ReleaseGraceMs)return null;
             return edges.Dequeue();
         }
-        int idx=-1;bool amb=false;for(int i=0;i<raw.Count;i++){var r=raw[i];if(r.Down!=e.Down||Math.Abs(e.At-r.At)>PairMs||e.Generation!=r.Generation)continue;
-            if(idx>=0&&raw[idx].Device!=r.Device)amb=true;idx=i;}
-        if(idx<0&&now-e.At<28&&(!release||e.Down))return null;
-        if(idx>=0){e.Device=amb?0:raw[idx].Device;raw.RemoveAt(idx);}return edges.Dequeue();
+        int idx=-1;bool amb=false;
+        for(int i=0;i<raw.Count;i++){
+            if(!Matches(raw[i],e))continue;
+            if(idx<0)idx=i;
+            else if(raw[idx].Device!=raw[i].Device)amb=true;
+        }
+        // A pump just before a valid packet must not expire its hook early.
+        // An owned voice key still releases on the first up, without a wait.
+        if(idx<0&&now-e.At<=PairMs&&(!release||e.Down))return null;
+        if(amb){
+            // None of these alternatives can prove identity for a later tap.
+            for(int i=raw.Count-1;i>=0;i--)if(Matches(raw[i],e))raw.RemoveAt(i);
+        }else if(idx>=0){e.Device=raw[idx].Device;raw.RemoveAt(idx);}
+        return edges.Dequeue();
     }
 }
 // Hook and Raw Input are delivered on the same mouse thread. Only own a
@@ -152,16 +174,47 @@ internal sealed partial class MouseSource:NativeWindow,IDisposable {
             if(!Rules.Fresh(now,v.Start))probe.Request();
             return null;
         }
-        var f=v.T.Copy();f.Hit=N.WindowFromPoint(pt);
-        f.OverEditor=v.Rect.Contains(pt)&&N.GetAncestor(f.Hit,2)==f.Window;
-        return f;
+        return v.At(pt);
     }
     public const int Inbox=0x8001;
     public readonly ConcurrentQueue<Signal> Queue=new ConcurrentQueue<Signal>();
     readonly IntPtr owner;readonly Probe probe;readonly Metrics stats;readonly Thread thread;readonly N.Hook callback;readonly N.EventProc changes;
     IntPtr hook,fg,focus,ime;public volatile bool Enabled,GestureInput,Protect;public volatile int Button=3,Key=165,Hold=180; int Generation;public int CurrentGeneration{get{return Volatile.Read(ref Generation);}}public volatile int Captured;
     public volatile bool EventsOk;public volatile int Error;
-    volatile bool closing;bool gate;int gatedButton;Point origin;bool sentMove;int gateGeneration;bool mouseDown;bool discardOldUp;int oldButton;
+    volatile bool closing;bool gate;int gatedButton;int gateGeneration;bool mouseDown;bool discardOldUp;int oldButton;
+    // Watch only the two released presses that could still form a pair.
+    // A move out and back between UI timer ticks must invalidate it too.
+    struct MotionWatch {
+        public Point Origin;public double Limit;public long Until;public int Generation;
+        public bool Live(long now,int gen){return Until>0&&now<=Until&&Generation==gen;}
+        public bool Crossed(Point pt,long now,int gen){
+            if(!Live(now,gen)||Rules.Near(Origin,pt,Limit))return false;
+            Until=0;return true;
+        }
+    }
+    MotionWatch heldMotion,recentMotion,priorMotion;
+    long gateAt;
+    void StartMotion(Point pt,Target f,long at){
+        gateAt=at;gateGeneration=CurrentGeneration;
+        heldMotion=new MotionWatch{Origin=pt,Limit=probe==null?10:Rules.MotionLimit(f.Window),Generation=gateGeneration,Until=long.MaxValue};
+    }
+    Target ObserveRelease(Point pt,long now,long at,bool located){
+        if(!located||at<gateAt||at-gateAt>=Hold||!heldMotion.Live(now,CurrentGeneration))return new Target();
+        priorMotion=recentMotion;recentMotion=heldMotion;
+        recentMotion.Until=now+Rules.MaxDoubleMs+Hold+Rules.ReturnTimeoutMs;
+        return targetAt(pt,now)??new Target();
+    }
+    bool WatchingMotion(long now){
+        int gen=CurrentGeneration;
+        return (gate||rawGate)&&heldMotion.Live(now,gen)||recentMotion.Live(now,gen)||priorMotion.Live(now,gen);
+    }
+    void ObserveMove(Point pt,long now){
+        int gen=CurrentGeneration;
+        bool crossed=(gate||rawGate)&&heldMotion.Crossed(pt,now,gen);
+        crossed|=recentMotion.Crossed(pt,now,gen);
+        crossed|=priorMotion.Crossed(pt,now,gen);
+        if(crossed)Send(new Signal{Type=SignalType.Move,Point=pt,At=now,Generation=gen});
+    }
     bool rawGate,rawPass;int rawDevice,rawButton;
     readonly MiddleProtection middle=new MiddleProtection();
     long lastHookDown;
@@ -236,7 +289,8 @@ internal sealed partial class MouseSource:NativeWindow,IDisposable {
     }
     void HookUpFromRaw(long now,long at){
         discardOldUp=true;oldButton=gatedButton;
-        ReleaseHook(cursor()??origin,now,pairedDevice,at,true);
+        var pt=cursor();
+        ReleaseHook(pt??heldMotion.Origin,now,pairedDevice,at,true,pt.HasValue);
     }
     void OtherDown(long now,long at){
         if(middle.ObserveOther(now,at))
@@ -250,6 +304,10 @@ internal sealed partial class MouseSource:NativeWindow,IDisposable {
         if((r.flags&0xc00)!=0)stats.RawWheel++;
         if(r.extra==unchecked((uint)N.Tag.ToUInt64()))return;
         int btn=Button,mask=1<<(4+(btn-3)*2);
+        // Hook delivery of a different physical button/wheel can be
+        // consumed by another utility even when Raw Input still sees it.
+        if(Enabled&&(r.flags&~(mask*3)&0x0d55)!=0)Notify(SignalType.Interfered);
+        if(Enabled&&(r.flags&(mask*3))!=0&&r.h.device==IntPtr.Zero)Notify(SignalType.Unidentified);
         // Some utilities consume the low-level down entirely. Raw Input
         // must still start the gesture once, without disabling filtering.
         bool pass=rawGate?rawPass:PassMode;
@@ -260,7 +318,7 @@ internal sealed partial class MouseSource:NativeWindow,IDisposable {
         }
         if((r.flags&(mask*3))==0)return;
         int dev=stats.Device(r.h.device);
-        long at=Hybrid?InputTime(now,stamp):now;
+        long at=InputTime(now,stamp);
         for(int i=0;i<=1;i++){
             if((r.flags&(mask<<i))==0)continue;
             stats.Raw(i==0,now,dev);
@@ -311,8 +369,8 @@ internal sealed partial class MouseSource:NativeWindow,IDisposable {
                     var f=position.HasValue?targetAt(position.Value,now):null;
                     if(f==null){Notify(SignalType.Interfered);continue;}
                     Point pt=position.Value;
-                    long at=pass?now:InputTime(now,stamp);
-                    rawGate=true;rawPass=pass;rawDevice=dev;rawButton=btn;origin=pt;sentMove=false;gateGeneration=Volatile.Read(ref Generation);Captured=1;
+                    long at=InputTime(now,stamp);
+                    rawGate=true;rawPass=pass;rawDevice=dev;rawButton=btn;StartMotion(pt,f,at);Captured=1;
                     if(!pass){
                         discardOldUp=passHookUp=false;
                         if(middle.RecentInjection(now))f.OverEditor=false;
@@ -321,24 +379,25 @@ internal sealed partial class MouseSource:NativeWindow,IDisposable {
                     Send(new Signal{Type=SignalType.Down,Device=dev,Point=pt,At=now,NativeAt=at,Target=f,Generation=gateGeneration,Passthrough=pass});
                 }else if(rawGate&&dev==rawDevice){
                     if(!pass){discardOldUp=true;oldButton=rawButton;}
-                    ReleaseRaw(cursor()??origin,now,dev,pass,pass?now:InputTime(now,stamp));
+                    var position=cursor();
+                    ReleaseRaw(position??heldMotion.Origin,now,dev,pass,InputTime(now,stamp),position.HasValue);
                 }
             }
         }
-        int other=r.flags&~(activeMask*3);
-        if(dev!=0&&Enabled&&(other&(0x0001|0x0004|0x0010|0x0040|0x0100|0x0c00))!=0)Notify(SignalType.Interfered);
     }
-    void ReleaseRaw(Point pt,long now,int dev,bool pass,long at){
+    void ReleaseRaw(Point pt,long now,int dev,bool pass,long at,bool located=true){
         int confirm=!pass&&dev==0&&middle.SingleChannel?rawDevice:0;
-        long start=pass?-1:middle.End(now,Hold,true,dev!=0,at);
+        long start=pass?gateAt:middle.End(now,Hold,true,dev!=0,at);
         rawGate=false;rawDevice=0;rawButton=0;Captured=0;
-        Send(new Signal{Type=SignalType.Up,Device=dev,Point=pt,At=now,NativeAt=at,PressedAt=start,ConfirmRawUp=confirm,Generation=gateGeneration,Passthrough=pass});
+        Send(new Signal{Type=SignalType.Up,Device=dev,Point=pt,At=now,NativeAt=at,PressedAt=start,ConfirmRawUp=confirm,Generation=gateGeneration,Passthrough=pass,
+            Target=ObserveRelease(pt,now,at,located)});
     }
-    void ReleaseHook(Point pt,long now,int dev,long at,bool raw=false){
+    void ReleaseHook(Point pt,long now,int dev,long at,bool raw=false,bool located=true){
         CancelPendingRelease();
         long start=gatedButton==3?middle.End(now,Hold,GestureInput,raw,at):-1;
         gate=false;mouseDown=false;Captured=0;pairedDevice=0;
-        Send(new Signal{Type=SignalType.Up,Device=dev,Point=pt,At=now,NativeAt=at,PressedAt=start,Generation=gateGeneration});
+        Send(new Signal{Type=SignalType.Up,Device=dev,Point=pt,At=now,NativeAt=at,PressedAt=start<0?gateAt:start,Generation=gateGeneration,
+            Target=ObserveRelease(pt,now,at,located)});
     }
     IntPtr Pass(int code,IntPtr w,IntPtr l){return N.CallNextHookEx(hook,code,w,l);}
     IntPtr Block(int code,IntPtr w,IntPtr l){
@@ -353,8 +412,8 @@ internal sealed partial class MouseSource:NativeWindow,IDisposable {
     }
     IntPtr OnMouse(int code,IntPtr w,IntPtr l){
         if(code<0||closing)return Pass(code,w,l);int msg=w.ToInt32();
-        bool activeGate=gate||rawGate;
-        if(msg==0x200&&(!activeGate||sentMove)){if(Enabled)probe.WakeIfStale(N.Now);return Pass(code,w,l);}
+        long now=N.Now;
+        if(msg==0x200&&!WatchingMotion(now)){if(Enabled)probe.WakeIfStale(now);return Pass(code,w,l);}
         try{
             var r=(N.MouseLL)Marshal.PtrToStructure(l,typeof(N.MouseLL));
             if(r.extra==N.Tag){stats.Tagged++;return Pass(code,w,l);}
@@ -363,7 +422,7 @@ internal sealed partial class MouseSource:NativeWindow,IDisposable {
                 if(b==3&&InjectedMiddle(msg==0x207,N.Now))return (IntPtr)1;
                 return Pass(code,w,l);
             }
-            if(msg==0x200){double dx=r.pt.X-(double)origin.X,dy=r.pt.Y-(double)origin.Y;double limit=Math.Max(10,N.GetDpiForWindow(probe.Latest.T.Window)/9.6);if(dx*dx+dy*dy>limit*limit){sentMove=true;Send(new Signal{Type=SignalType.Move,Point=r.pt,At=N.Now,Generation=gateGeneration});}return Pass(code,w,l);}
+            if(msg==0x200){ObserveMove(r.pt,now);return Pass(code,w,l);}
             if(msg==0x20a||msg==0x20e)stats.Wheel++;
             return RouteButton(msg,b,r.pt,N.Now,r.time)?Block(code,w,l):Pass(code,w,l);
         }catch{Notify(SignalType.Cancel);return Pass(code,w,l);}
@@ -384,7 +443,7 @@ internal sealed partial class MouseSource:NativeWindow,IDisposable {
             return false;
         }
         stats.Standard(down,now);
-        long at=Hybrid?InputTime(now,stamp):now;
+        long at=InputTime(now,stamp);
         if(rawGate&&b==rawButton){
             // A raw-only down may be followed by a hook-only up. Release
             // speech immediately. Short taps still need a RawUp match for Enter.
@@ -409,7 +468,7 @@ internal sealed partial class MouseSource:NativeWindow,IDisposable {
         if(!Enabled)return false;
         var f=targetAt(pt,now);
         if(f==null){Notify(SignalType.Interfered);return false;}
-        gate=true;gatedButton=b;origin=pt;sentMove=false;gateGeneration=Volatile.Read(ref Generation);Captured=1;
+        gate=true;gatedButton=b;StartMotion(pt,f,at);Captured=1;
         pairedDevice=0;
         if(Protect&&b==3)middle.Begin(at,false,stamp);
         Send(new Signal{Type=SignalType.Down,Point=pt,At=now,NativeAt=at,Target=f,Generation=gateGeneration});

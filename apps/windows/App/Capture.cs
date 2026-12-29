@@ -13,6 +13,9 @@ internal static class Clip {
     [DllImport("kernel32.dll")]static extern bool GlobalUnlock(IntPtr mem);
     [DllImport("kernel32.dll")]static extern IntPtr GlobalFree(IntPtr mem);
     public static bool TryWrite(IntPtr window,uint expected,string text){
+#if OFFLINE_TEST
+        return false;
+#else
         if(expected==0||String.IsNullOrWhiteSpace(text)||text.IndexOf('\0')>=0||window!=N.GetForegroundWindow())return false;
         IntPtr mem=GlobalAlloc(0x42,(UIntPtr)checked((uint)(text.Length+1)*2));if(mem==IntPtr.Zero)return false;
         try{IntPtr p=GlobalLock(mem);if(p==IntPtr.Zero)return false;
@@ -22,6 +25,7 @@ internal static class Clip {
                 if(SetClipboardData(13,mem)==IntPtr.Zero)return false;mem=IntPtr.Zero;return true;
             }finally{CloseClipboard();}
         }finally{if(mem!=IntPtr.Zero)GlobalFree(mem);}
+#endif
     }
 }
 internal sealed class Capture:Form {

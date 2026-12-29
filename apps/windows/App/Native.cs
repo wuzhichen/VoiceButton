@@ -6,7 +6,7 @@ using System.Text;
 using System.Windows.Forms;
 using System.Threading;
 namespace VoiceButton {
-internal static class N {
+internal static partial class N {
     static readonly Stopwatch Watch = Stopwatch.StartNew();
     public static long Now {get {return Watch.ElapsedMilliseconds;}}
     public static readonly int Self = Process.GetCurrentProcess().Id;
@@ -35,9 +35,17 @@ internal static class N {
     [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int k);
     [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint code,uint mapType);
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point p);
+#if !DESKTOP_TEST
     [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point p);
-    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr window,uint what);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+#endif
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr window,uint what);
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window,out Rectangle rect);
+    [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr window,ref Point point);
+    public static bool InClient(IntPtr window,Point pt){
+        // A client RECT starts at (0,0), so its right/bottom are width/height.
+        Rectangle rect;return GetClientRect(window,out rect)&&ScreenToClient(window,ref pt)&&rect.Contains(pt);
+    }
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h,out int pid);
     [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint tid,ref GUI gui);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
@@ -49,7 +57,9 @@ internal static class N {
     [DllImport("user32.dll")] public static extern IntPtr GetKeyboardLayout(uint tid);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h,StringBuilder s,int len);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetWindowLong(IntPtr h,int index);
-    [DllImport("user32.dll",SetLastError=true)] public static extern uint SendInput(uint n,INPUT[] input,int size);
+#if !OFFLINE_TEST
+    [DllImport("user32.dll",SetLastError=true)] static extern uint SendInput(uint n,INPUT[] input,int size);
+#endif
     [DllImport("user32.dll",SetLastError=true)] public static extern bool PostMessage(IntPtr h,int m,IntPtr w,IntPtr l);
     [DllImport("user32.dll")] public static extern IntPtr OpenInputDesktop(uint f,bool inherit,uint access);
     [DllImport("user32.dll")] public static extern bool CloseDesktop(IntPtr h);
@@ -83,7 +93,13 @@ internal static class N {
         k.scan=fixedScan!=0?fixedScan:(ushort)(key>0?(MapVirtualKey((uint)key,0)&0xFF):0);
         k.vk=(ushort)(byScan?0:key);k.flags=(uint)((key==165||key==163?1:0)|(down?0:2)|(byScan?8:0)); k.extra=Tag;a.u.k=k;return a;}
     public static INPUT Mouse(int b,bool down){INPUT a=new INPUT(); a.u.m.flags=(uint)(b==3?(down?0x20:0x40):(down?0x80:0x100));a.u.m.data=(uint)(b==3?0:b-3);a.u.m.extra=Tag;return a;}
-    public static uint Send(params INPUT[] inputs){return SendInput((uint)inputs.Length,inputs,Size);}
+    public static uint Send(params INPUT[] inputs){
+#if OFFLINE_TEST
+        throw new InvalidOperationException("Offline tests cannot inject system input.");
+#else
+        return SendInput((uint)inputs.Length,inputs,Size);
+#endif
+    }
     public static IntPtr Focus(IntPtr w,out int pid){uint tid=GetWindowThreadProcessId(w,out pid);var g=new GUI();g.size=Marshal.SizeOf(g);return tid!=0 && GetGUIThreadInfo(tid,ref g) && (g.flags&0x1e)==0?g.focus:IntPtr.Zero;}
     public static bool RegisterMouse(IntPtr target){var r=new RDevice{page=1,usage=2,flags=target==IntPtr.Zero?1U:0x2100U,target=target};return RegisterRawInputDevices(new[]{r},1,(uint)Marshal.SizeOf(r));}
     public static bool ReadMouse(IntPtr l,out Raw r){uint sz=48;return GetRawInputData(l,0x10000003,out r,ref sz,(uint)HeadSize)==48 && r.h.type==0;}
