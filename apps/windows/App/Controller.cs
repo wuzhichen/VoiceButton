@@ -39,6 +39,7 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
         paused=diagnostic;gesture=new Gesture(this);probe=new Probe();sink=new Sink();sink.Inbox=Drain;sink.Shutdown=Quit;sink.Open=()=>{last="已在运行，沿用本实例";ShowDiag();};
         sink.Theme=()=>{Look.Refresh();LoadArt();RefreshTray();};
         sink.Power=on=>{asleep=!on;Reset(on?"已唤醒，等待下一次按下":"已挂起",false);};sink.Session=on=>{locked=!on;Reset(on?"会话已恢复":"会话已锁定",false);};
+        gesture.Report.Show=text=>last=text;
         InitTray();
 #if !LOCAL_PIPELINE
         gestureApp=GestureApps.Detect(true);
@@ -153,6 +154,7 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
 #endif
     }
     void Pump(){if(exiting||resetting)return;long now=N.Now;
+        gesture.Report.Expire(now);
         // Never scan processes or rebuild tray art ahead of a queued release.
         if(!gesture.Pending&&!matcher.Pending&&verify==null&&!testing&&!retrying&&panel==null&&
            !output.Dirty&&source.Captured==0&&source.Queue.IsEmpty){
@@ -176,20 +178,23 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
             while((s=matcher.Next(now,gesture.Speaking))!=null){
                 if(s.Generation!=source.CurrentGeneration)continue;
                 if(s.Type==SignalType.Move){
-                    if(verify!=null&&!verify.NearPair(s.Point))verify=null;
+                    if(verify!=null&&!verify.NearPair(s.Point)){verify=null;gesture.Report.Finish("已移出双击范围");}
                     gesture.Move(s.Point);continue;
                 }
-                if(s.Type==SignalType.Unidentified){gesture.NoDouble();continue;}
+                if(s.Type==SignalType.Unidentified){gesture.Report.Interrupted("设备未确认");gesture.NoDouble();continue;}
+                if(s.Type==SignalType.Unavailable){gesture.Interfere();if(cfg.Double)gesture.Report.Unavailable();continue;}
                 if(s.Type==SignalType.EditorChanged){
                     if(verify!=null&&verify.T.Same(s.Target))verify=null;
                     gesture.EditorChanged(s.Target);continue;
                 }
                 if(s.Type==SignalType.DelayedDown){gesture.DelayedDown(s.At);continue;}
                 if(s.Type==SignalType.Injected){gesture.Injected();continue;}
-                if(s.Type==SignalType.Interfered||s.Type==SignalType.Ime){gesture.Interfere();continue;}
+                if(s.Type==SignalType.Interfered||s.Type==SignalType.Ime){
+                    if(s.Type==SignalType.Ime)gesture.Report.Finish("输入法状态变化");
+                    gesture.Interfere();continue;}
                 if(s.Device>0)m.Matched++;
                 if(s.Down){if(now-s.EventAt>350||!probe.Matches(s.Target)||N.Busy(CurrentKey)){Reset("等待过久或焦点变化",false);break;}
-                    gesture.Down(s.EventAt,s.Point,s.Device,s.Target,Rules.MotionLimit(s.Target.Window),s.Passthrough);
+                    gesture.Down(s.EventAt,s.Point,s.Device,s.Target,Rules.MotionLimit(s.Target.Window),s.Passthrough,s.Timed);
                     if(s.At>s.EventAt+1)gesture.DelayedDown(s.At);}
                 else{int id=gesture.Speaking?gesture.Device:s.Device;
                     // An active hold ends unconditionally. Release before any new probe.
@@ -272,34 +277,40 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
         else last=normal?(gesture.Guard?"已释放，中键长按保护已开启":"已释放，长按未补点击"):"已取消";
         RefreshTray();}
     public void Click(Stroke s){
-        if(s.Passthrough){last="原生点击已直通";return;}
+        if(s.Passthrough){if(!gesture.Report.Describes(s))last="原生点击已直通";return;}
         Point p;if(!Online||panel!=null||output.Dirty||source.Captured!=0||!Pointer(out p))return;
         if(!s.Near(p))return;
         if(!probe.Matches(s.T)||s.T.Hit==IntPtr.Zero||N.WindowFromPoint(p)!=s.T.Hit||N.Busy(CurrentKey)||N.Now-s.At>900)return;
 
 #if LOCAL_PIPELINE
-        last=LocalClick()?
+        bool restored=LocalClick();
 #else
-        last=output.Pair(cfg.Button,true)?
+        bool restored=output.Pair(cfg.Button,true);
 #endif
-        "已恢复一次原生点击":"点击未成功，错误 "+output.Error;}
+        if(!restored)last="点击未成功，错误 "+output.Error;
+        else if(!gesture.Report.Describes(s))last="已恢复一次原生点击";}
     public void Invalidate(){verify=null;}
-    public void Return(Stroke s,long id,long at){if(!source.EventsOk||!m.RawOk||source.Captured!=0||s.Device==0||panel!=null)return;
+    public void Return(Stroke s,long id,long at){if(!source.EventsOk||!m.RawOk||source.Captured!=0||s.Device==0||panel!=null){
+            gesture.Report.Finish("监听或设备未确认");return;}
         ticket=id;verify=s;verifyBy=at+175;pass=probe.Request();}
-    void TryReturn(Point pt,long now){var s=verify;if(now>verifyBy||now-recentUp>Rules.ReturnTimeoutMs||!s.NearPair(pt)||source.Captured!=0||ticket!=gesture.Ticket||lastInput==0||Access.LastInput()!=lastInput){verify=null;return;}
+    void TryReturn(Point pt,long now){var s=verify;if(now>verifyBy||now-recentUp>Rules.ReturnTimeoutMs||!s.NearPair(pt)||source.Captured!=0||ticket!=gesture.Ticket||lastInput==0||Access.LastInput()!=lastInput){
+            verify=null;gesture.Report.Finish(now>verifyBy||now-recentUp>Rules.ReturnTimeoutMs?"双击复核超时":"输入状态变化");return;}
         if(probe.Latest.Pass<pass)return;verify=null;
         // Current reads the live composition state again. Editor requires
         // both the refreshed snapshot and this final read to be conclusive.
         var t=probe.Current(pt,CurrentKey);
         if(!cfg.Double||!MouseReady||!EventsReady||!s.SameEditor(t)||!s.NearPair(pt)||!probe.Matches(t)||
-           N.Busy(CurrentKey)||N.Held(cfg.Button==3?4:cfg.Button+1)||matcher.Pending||!source.Queue.IsEmpty)return;
+           N.Busy(CurrentKey)||N.Held(cfg.Button==3?4:cfg.Button+1)||matcher.Pending||!source.Queue.IsEmpty||
+           Access.LastInput()!=lastInput||N.Now>verifyBy){
+            gesture.Report.Finish(DoubleReport.Reason(t)??"双击复核未通过");return;}
 
 #if LOCAL_PIPELINE
         last=LocalEnter()?
 #else
         last=output.Pair(13,false)?
 #endif
-        "已发送一次普通 Enter":"回车未成功，错误 "+output.Error;}
+        "已发送一次普通 Enter":"回车未成功，错误 "+output.Error;
+        gesture.Report.Finish(last);}
     public void Emergency(){if(!exiting){paused=true;Reset("异常已暂停，请重新检测",false);}}
     public void Quit(){if(exiting)return;exiting=true;if(themeHooked){SystemEvents.UserPreferenceChanged-=OnPreferenceChanged;themeHooked=false;}timer.Stop();Reset("退出",false);source.Dispose();probe.Dispose();if(diag!=null&&!diag.IsDisposed)diag.Close();
         if(settings!=null&&!settings.IsDisposed)settings.Close();if(access!=null&&!access.IsDisposed)access.Close();

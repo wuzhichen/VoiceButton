@@ -340,7 +340,7 @@ internal sealed class Probe:IDisposable {
 #if DESKTOP_TEST
         // In the non-input desktop fixture only the pinned window's actual
         // GUI thread focus is available. Never grant this to an external app.
-        if(N.LocalWindow&&local&&!embedded)focused=Matches(t);
+        if(N.LocalWindow&&(local||t.Pid==OfflineChild)&&!embedded)focused=Matches(t);
 #endif
         if(!focused&&!pulse&&!(t.Shell&&inView)){v.Why="未确认键盘焦点";return;}
         // Explorer can move UIA focus between the list and its blank pane during a hold.

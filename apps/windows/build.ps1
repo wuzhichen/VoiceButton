@@ -29,5 +29,5 @@ if ($DesktopTest){
   $desktop=$files+"$root\Tests\ControlWindow.cs"
   Compile 'VoiceButton.Lab' 'Lab' 'winexe' ($desktop+"$root\Tests\Lab.cs")
   $common+='/define:LOCAL_PIPELINE'
-  Compile 'VoiceButton.Pipeline' 'Pipeline' 'winexe' ($desktop+"$root\Tests\Pipeline.cs")
+  Compile 'VoiceButton.Pipeline' 'Pipeline' 'winexe' ($desktop+"$root\Tests\Pipeline.cs"+"$root\Tests\ExternalEditor.cs")
 }
