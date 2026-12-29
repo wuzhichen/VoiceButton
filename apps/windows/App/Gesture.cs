@@ -23,6 +23,10 @@ internal sealed class Gesture {
     public bool Active {get{return press!=null;}} public bool Speaking {get{return speaking;}}
     public int Device {get{return press!=null?press.Device:first!=null?first.Device:send!=null?send.Device:0;}}
     public bool Pending {get{return Active||first!=null||send!=null;}}
+    public bool BetweenHoldTimes(long t){
+        return press!=null&&!longPress&&t-press.At>=Hold&&t-holdFrom<Hold;
+    }
+    public void ConfirmHeld(){if(press!=null)holdFrom=press.At;}
     public bool NeedsTarget(long t){
         return press!=null&&!longPress&&t-holdFrom>=Hold ||
             first!=null&&!Active&&t-first.At>DoubleMs || send!=null&&t>=dispatchAt;
@@ -56,7 +60,8 @@ internal sealed class Gesture {
     public void NoDouble(){CancelFirst();Disarm();if(press!=null)press.T.OverEditor=false;}
     public void DelayedDown(long t){
         if(press==null||longPress)return;
-        holdFrom=t;NoDouble();
+        holdFrom=Math.Max(holdFrom,t);
+        if(holdFrom-press.At>Matcher.PairMs)NoDouble();
     }
     public void Injected(){
         if(press!=null)NoDouble();
@@ -77,16 +82,23 @@ internal sealed class Gesture {
         if(first!=null&&!Active&&t-first.At>DoubleMs){var s=first;CancelFirst();if(s.T.SameClick(f)&&s.Near(p))fx.Click(s);}
         if(send!=null&&t>=dispatchAt){var s=send;send=null;if(!Active && AllowDouble && t-dispatchAt<200 && s.T.Same(f)&&f.Editor&&s.Near(p))fx.Return(s,Ticket,t);}
     }
-    public void Up(long t,Point p,int device,Target f,long pressedAt=-1){
+    public void Up(long t,Point p,int device,Target f,long duration=-1,bool nextCaptured=false){
         if(press==null)return;
-        if(device!=press.Device){Reset();return;}
+        bool paired=device>0&&press.Device>0;
+        if(paired&&device!=press.Device){Reset();return;}
         var s=press;press=null;bool live=speaking;speaking=false;
-        if(longPress||t-(pressedAt<0?s.At:pressedAt)>=Hold||t<s.At||s.Marked){CancelFirst();longPress=false;if(live){if(Guard)tailUntil=t+100;fx.End(true);}return;}
+        if(longPress||(duration<0?t-s.At:duration)>=Hold||t<s.At||s.Marked){CancelFirst();longPress=false;if(live){if(Guard)tailUntil=t+100;fx.End(true);}return;}
         if(moved||!s.Near(p)||!s.T.SameClick(f)){CancelFirst();return;}
-        if(!AllowDouble || device==0 || !s.T.Editor || !s.T.Same(f) || !f.Editor){CancelFirst();fx.Click(s);return;}
         if(otherTap!=null){
             var old=otherTap;otherTap=null;
-            if(old.T.SameClick(f)&&old.Near(p))fx.Click(old);
+            if(old.T.SameClick(f)&&old.Near(p)&&s.At-old.At<=DoubleMs)fx.Click(old);
+        }
+        if(!AllowDouble || !paired || !s.T.Editor || !s.T.Same(f) || !f.Editor){
+            CancelFirst();
+            // An unmatched cross-channel up may be resolved by the next
+            // down. Wait for that tap to finish before restoring the click.
+            if(nextCaptured)otherTap=s;else fx.Click(s);
+            return;
         }
         if(t<coolUntil||s.At<coolUntil){CancelFirst();return;}
         if(second&&first!=null&&first.Near(p)){CancelFirst();coolUntil=t+450;dispatchAt=t+45;send=s;return;}
