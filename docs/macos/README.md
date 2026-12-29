@@ -1,4 +1,31 @@
-# macOS 1.1.0（build 6）发行验证
+# macOS 验证记录
+
+## 2026-12-30 手势与听写优化开发版
+
+受测整合提交为 `ae03b960dea1dae36fa85280a6df16d728675891`，Mac 实现为 `c699b15`。基线 `f19c30e` 单独保存了原工作区已有的中键过滤和手势兼容改动。macOS 27.3（26C62），arm64，Swift 6.4.4，以 Swift 5 语言模式面向 macOS 13.0 构建。保留现有菜单、映射、阈值和发布版本。
+
+- 用运行应用列表观察后台手势工具的启停。只有匹配集合变化或主动复核时才调整过滤。按住期间保留原路由，松开和尾随点击保护结束后再切换。候选长按越界后即使返回原点也不触发。已经听写时移动不影响松键。
+- 双击复核保留原鼠标、位置、焦点和按下序号。焦点通知、设备断开、越界或后续按下都能撤销过期请求。使用系统的 `AXTextInputMarkedRange`，兼容 `AXMarkedTextRange`。焦点通知不可用、选区或组字状态未知时跳过回车，长按语音独立工作。
+- 光标保护的周期采样在串行后台队列执行，每次最多一个请求，松键不等查询。只读字符数和位置，纠偏前仍复核焦点与位置。访达临时听写按编辑事件重排定时器，保留组字、失焦和剪贴板保护。
+
+从整合提交导出的干净目录运行以下命令。
+
+```sh
+node tools/icons.mjs --check
+node tools/check.mjs --release
+bash apps/macos/test.sh --offline-lab
+node tools/gesture-sweep.mjs
+apps/macos/build/vector-tests --check build/GestureSweep.json
+codesign --verify --deep --strict --verbose=2 apps/macos/build/VoiceButton.app
+```
+
+图标、版本、历史发布包和本地 ad hoc 签名通过。11 组原生自检、36/36 共享场景及 2341/2341 扩展模拟通过，扩展数包含原 36 项。正式和测试目标均通过 `-warnings-as-errors -typecheck`。3 轮独立 LSUIElement 测试均观察到启动和退出，真实 AppKit 控件的插入点、选区、模拟组字、只读框、空密码框与焦点通知撤销均通过。测试进程不激活前台，不发系统按键。
+
+在独立测试进程的同一 AppKit 文本框上，预热后交替执行单项和批量读取。3 轮共 300 对，字符数、光标和选区一致。两次单项读取的中位数为 54 微秒，P95 为 102 微秒。批量读取的中位数为 37 微秒，P95 为 67 微秒。仅测就绪控件的两项元数据调用，不代表真实听写耗时、CPU 或松键延迟。
+
+产物 `apps/macos/build/VoiceButton.app` 与工作区构建逐文件一致。包内主程序 SHA-256 为 `877971a2a663faad5886c4e39401f8ca315103e2588b1370c7e7a35f9a6a3e7d`。未替换原安装或发布归档，停止使用开发构建即可保持原安装，源码回退参照 `f19c30e`。未验证真实鼠标与手势工具共存、第三方输入法、麦克风、真实转写与剪贴板竞争。
+
+## macOS 1.1.0（build 6）发行验证
 
 基于 `21ff338`，菜单从应用包读取版本。`bash apps/macos/test.sh` 完成 Apple 芯片构建、签名、9 组原生自检和 20/20 个共享模拟手势场景。`node tools/icons.mjs --check`、`node tools/check.mjs` 均通过。
 
