@@ -54,14 +54,15 @@ private func checkDouble(_ element: AXUIElement, _ pid: pid_t, allow: Bool) -> B
     }
     guard let request = pendingReturn else { return false }
     let reason = editorBlockReason(element)
-    completeReturn(request, reason)
-    completeReturn(request, reason)
+    completeReturn(request, reason, checkedAt: clock)
+    completeReturn(request, reason, checkedAt: clock)
     return pendingReturn == nil && (reason == nil) == allow && returns == (allow ? [36, -36] : [])
 }
 
 private func checkFixture(_ pid: pid_t) -> Set<String> {
     let app = AXUIElementCreateApplication(pid)
     var results = Set<String>()
+    var areas = [AXUIElement]()
     func visit(_ element: AXUIElement, _ depth: Int) {
         guard depth < 5 else { return }
         if attr(element, "AXSubrole") as? String == "AXSecureTextField" {
@@ -69,6 +70,7 @@ private func checkFixture(_ pid: pid_t) -> Set<String> {
             return
         }
         if attr(element, "AXRole") as? String == "AXTextArea" {
+            areas.append(element)
             guard let pos = readPosition(element),
                   let values = AXMetadata.read(element, [AXMetadata.markedKey, AXMetadata.legacyMarkedKey]),
                   let marked = AXMetadata.markedLength(values) else { return }
@@ -83,6 +85,11 @@ private func checkFixture(_ pid: pid_t) -> Set<String> {
         for child in attr(element, "AXChildren") as? [AXUIElement] ?? [] { visit(child, depth + 1) }
     }
     visit(app, 0)
+    // An invisible panel is absent from the system hit-test order. Give the
+    // production identity check each possible hit from this fixture only.
+    if areas.count == 4 && areas.allSatisfy({ editor in
+        areas.allSatisfy { hit in AXMetadata.belongsToEditor(hit, editor) == CFEqual(hit, editor) }
+    }) { results.insert("same-editor") }
     return results
 }
 
@@ -120,20 +127,20 @@ func runOfflineLab() throws {
                 continue
             }
             guard host.isFinishedLaunching, host.activationPolicy == .accessory else { continue }
-            if fields.count < 5 { fields = checkFixture(pid) }
-            if fields.count == 5 && !watching {
+            if fields.count < 6 { fields = checkFixture(pid) }
+            if fields.count == 6 && !watching {
                 watching = clickMonitor.start(pid)
                 let click = Click(focus: Focus(pid: pid, node: nil), point: .zero, device: 1, time: 0)
-                pendingReturn = PendingReturn(click: click, token: generation, released: 0)
+                pendingReturn = PendingReturn(first: click, click: click, token: generation, released: 0)
             }
         }
         guard let host = child, host.isTerminated, added.contains(host.processIdentifier),
               removed.contains(host.processIdentifier), watching, pendingReturn == nil,
-              fields == ["caret", "selection", "composition", "read-only", "secure"] else {
+              fields == ["caret", "selection", "composition", "read-only", "secure", "same-editor"] else {
             print("FAIL: fixture \(trial), fields=\(fields.sorted()), observing=\(watching), cancelled=\(pendingReturn == nil), added=\(added.count), removed=\(removed.count)")
             exit(1)
         }
-        print("PASS: offline accessory \(trial), launch/exit, one simulated Return at AX caret, selection/composition/read-only/secure blocked, focus cancellation")
+        print("PASS: offline accessory \(trial), launch/exit, one simulated Return at AX caret, selection/composition/read-only/secure blocked, same-editor hits, focus cancellation")
     }
 }
 

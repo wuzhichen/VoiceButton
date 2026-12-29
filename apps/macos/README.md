@@ -4,8 +4,10 @@ Swift / AppKit，macOS 13+、Apple 芯片。请从仓库根目录开发，遵循
 
 ```sh
 # 安装 Xcode 命令行工具后，在仓库根执行
-bash apps/macos/test.sh    # 构建、签名、原生自检、36 个共享手势场景
+bash apps/macos/test.sh    # 构建、签名、原生自检、64 个共享场景和 HID 延迟模拟
 bash apps/macos/test.sh --offline-lab    # 另做 3 轮离线应用启停、控件和焦点通知验收
+node tools/gesture-sweep.mjs
+apps/macos/build/vector-tests --check build/GestureSweep.json
 node tools/icons.mjs --check
 node tools/check.mjs
 ```
