@@ -11,16 +11,18 @@ namespace VoiceButton {
 // Test-only constructor. No window handle, hook, background thread or OS input.
 // Feed the production hook/Raw Input routing decisions, not pre-filtered clicks.
 internal sealed partial class MouseSource {
+    uint testTick;
     MouseSource(bool protect,bool valid){
         stats=new Metrics{RawOk=true,HookOk=true};
+        tickCount=()=>testTick;
         cursor=()=>Point.Empty;
         targetAt=(point,now)=>valid?new Target{Valid=true,Voice=true,Edit=true,Id="local",Layout=1,Selection=false,OverEditor=true}:null;
         GestureInput=true;Protect=protect;Enabled=true;
     }
-    bool HookEdge(bool down,long time){return RouteButton(down?0x207:0x208,3,Point.Empty,time);}
-    void RawEdge(bool down,long time,int device=5){
+    bool HookEdge(bool down,long time,uint stamp=0){return RouteButton(down?0x207:0x208,3,Point.Empty,time,stamp);}
+    void RawEdge(bool down,long time,int device=5,uint stamp=0){
         var r=new N.Raw{flags=(ushort)(down?0x10:0x20)};
-        r.h.device=(IntPtr)device;RouteRaw(r,time);
+        r.h.device=(IntPtr)device;RouteRaw(r,time,stamp);
     }
     bool Feed(string order,bool down,long time){
         bool blocked=true;
@@ -37,12 +39,15 @@ internal sealed partial class MouseSource {
         var edge=match.Next(at,speaking);
         return match.Pending?null:edge;
     }
-    bool SinglePress(string first,string skip,int duration,int lag){
+    bool SinglePress(string first,string skip,int duration,int lag,bool stamped=false){
         string next=first=="H"?"R":"H";
         bool protectedEdges=true;
         Action<string,bool,int> feed=(channel,down,at)=>{
             if(skip==channel+(down?"+":"-"))return;
-            protectedEdges&=Feed(channel,down,at);
+            testTick=1000+(uint)at;
+            uint stamp=stamped?(uint)(1000+(down?0:duration)):0;
+            if(channel=="H")protectedEdges&=HookEdge(down,at,stamp);
+            else RawEdge(down,at,5,stamp);
         };
         feed(first,true,0);
         if(lag<duration)feed(next,true,lag);
@@ -64,6 +69,7 @@ internal sealed partial class MouseSource {
         }
         if(!protectedEdges||Captured!=0||start==null||end==null||
            start.Passthrough||end.Passthrough||end.PressedAt<0)return false;
+        if(stamped)return start.EventAt==0&&end.EventAt==duration&&end.Duration==duration;
         // Without the first down the first observed interval may be shorter.
         // A late channel must never inflate the duration of a short tap.
         long observed=end.At-end.PressedAt;
@@ -118,6 +124,13 @@ internal sealed partial class MouseSource {
                 }
             }
             check("one press with channel skew "+first+" first, skip "+skip+" "+passed+"/484",passed==484);
+            int timed=0;
+            foreach(int duration in new[]{150,160,170,179,181,190,200,220,250,300,310})for(int lag=0;lag<=120;lag++){
+                using(var source=new MouseSource(true,true)){
+                    if(source.SinglePress(first,skip,duration,lag,true))timed++;
+                }
+            }
+            check("native time near hold "+first+" first, skip "+skip+" "+timed+"/1331",timed==1331);
         }
         foreach(string order in new[]{"HR","RH","R","H"}){
             using(var source=new MouseSource(true,true)){
@@ -298,6 +311,9 @@ internal class Tests:IEffects {
         Check("late native down paired across boot clock rollover",middle.LateDown(true,1700,3));
         middle.Begin(1800,true,150);middle.End(1820,180,true,true);
         Check("unrelated later native stamp is not an echo",!middle.LateDown(false,2200,550));
+        Check("event time rollover, unknown, future and stale",
+            MiddleProtection.EventTime(1000,0xfffffff0,20)==964&&MiddleProtection.EventTime(1000,0,140)==1000&&
+            MiddleProtection.EventTime(1000,144,140)==1000&&MiddleProtection.EventTime(1000,1,600)==649);
     }
     static void Extra(string dir){
         MouseSource.CheckRoutes(Check);
@@ -327,6 +343,18 @@ internal class Tests:IEffects {
             duplicate.Advance(800);
             Check("injection disarms a pending double beyond raw pairing timeout",duplicate.pairs==0&&!duplicate.g.Pending);
         }finally{duplicate.sink.Dispose();}
+        foreach(int lag in new[]{30,35,36,70,120}){
+            var timed=new Tests();timed.Start(new Map());
+            try{
+                timed.g.Down(0,timed.p,3,timed.f.Copy(),10);
+                timed.g.DelayedDown(lag);
+                bool ambiguous=timed.g.BetweenHoldTimes(180)&&!timed.g.NeedsTarget(180);
+                timed.g.ConfirmHeld();timed.g.Tick(180,timed.p,timed.f.Copy());
+                timed.g.Up(200,timed.p,3,null,200);
+                Check("confirmed physical hold starts on time despite delivery delay "+lag,
+                    ambiguous&&timed.pressed==1&&timed.released==1&&timed.sink.Downs==0);
+            }finally{timed.sink.Dispose();}
+        }
         Check("x64 INPUT / RAWINPUT / header / mouse hook layout",N.Size==40&&Marshal.SizeOf(typeof(N.Raw))==48&&N.HeadSize==24&&Marshal.SizeOf(typeof(N.MouseLL))==32);
         using(var popup=new ContextMenuStrip{Font=new Font("Microsoft YaHei UI",9.5f)}){
             var row=new TrayRow("资源管理器空白区域听写并复制","\uE838","",true){Checked=true};

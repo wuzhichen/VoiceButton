@@ -173,18 +173,22 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
                 if(s.Type==SignalType.Injected){gesture.Injected();continue;}
                 if(s.Type==SignalType.Interfered||s.Type==SignalType.Ime){gesture.Interfere();continue;}
                 if(s.Device>0)m.Matched++;
-                if(s.Down){if(now-s.At>350||!probe.Matches(s.Target)||N.Busy(CurrentKey)){Reset("等待过久或焦点变化",false);break;}
-                    double dpi=N.GetDpiForWindow(s.Target.Window);gesture.Down(s.At,s.Point,s.Device,s.Target,Math.Max(10,dpi/9.6),s.Passthrough);}
+                if(s.Down){if(now-s.EventAt>350||!probe.Matches(s.Target)||N.Busy(CurrentKey)){Reset("等待过久或焦点变化",false);break;}
+                    double dpi=N.GetDpiForWindow(s.Target.Window);gesture.Down(s.EventAt,s.Point,s.Device,s.Target,Math.Max(10,dpi/9.6),s.Passthrough);
+                    if(s.At>s.EventAt+1)gesture.DelayedDown(s.At);}
                 else{int id=gesture.Speaking?gesture.Device:s.Device;
-                    if(!gesture.Speaking&&(id==0||gesture.Device==0)){gesture.NoDouble();id=gesture.Device;}
                     // An active hold ends unconditionally. Release before any new probe.
-                    gesture.Up(s.At,s.Point,id,gesture.Speaking?null:probe.Current(s.Point,CurrentKey),s.PressedAt);}
+                    gesture.Up(s.At,s.Point,id,gesture.Speaking?null:probe.Current(s.Point,CurrentKey),s.Duration,
+                        s.ConfirmRawUp!=0&&source.Captured!=0);}
             }
             Point pt;if((gesture.Pending||verify!=null)&&N.GetCursorPos(out pt)){
 #if LOCAL_PIPELINE
                 pt=center;
 #endif
                 if(gesture.Pending&&!matcher.Pending&&!gesture.Speaking&&!source.AwaitingRelease){
+                    // A suppressed hook can hide the button from GetAsyncKeyState.
+                    // Use positive evidence only, between the two hold deadlines.
+                    if(gesture.BetweenHoldTimes(now)&&N.Held(4))gesture.ConfirmHeld();
                     if(gesture.NeedsTarget(now)){
                         gesture.Tick(now,pt,probe.Current(pt,CurrentKey));
                         if(gesture.Speaking)RefreshTray();
