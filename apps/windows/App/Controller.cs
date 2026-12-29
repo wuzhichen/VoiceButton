@@ -50,17 +50,17 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
     }
     void SyncProbe(){if(probe!=null)probe.Suspended=exiting||locked||asleep||(!Online&&probe.Practice==IntPtr.Zero);}
     void Connect(){if(source!=null){Reset("重新连接",false);source.Dispose();}m.HookOk=m.RawOk=false;source=new MouseSource(sink.Handle,probe,m);Apply();}
-    void SyncPassthrough(){
+    void SyncGestureInput(){
 #if LOCAL_PIPELINE
         return;
 #else
         if(source==null||source.Captured!=0||matcher.Pending||!source.Queue.IsEmpty||gesture.Active||retrying||testing)return;
-        bool pass=gestureApp!=null&&cfg.Button==3;
-        if(source.Passthrough==pass)return;
-        source.Passthrough=pass;
+        bool utility=gestureApp!=null&&cfg.Button==3;
+        if(source.GestureInput==utility)return;
+        source.GestureInput=utility;
         source.Reset();
         matcher.Clear();
-        if(gesture.Pending||verify!=null)Reset(pass?"检测到 "+gestureApp+"，已切换中键直通":"已恢复标准中键模式",false);
+        if(gesture.Pending||verify!=null)Reset(utility?"已检测到 "+gestureApp:"已恢复标准中键模式",false);
 #endif
     }
     void RefreshGestureApp(bool force=false){
@@ -70,14 +70,15 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
         string detected=GestureApps.Detect(force);
         bool changed=detected!=gestureApp;
         gestureApp=detected;
-        SyncPassthrough();
+        SyncGestureInput();
         if(changed)RefreshTray();
 #endif
     }
     void Apply(){gesture.Hold=cfg.Hold;gesture.AllowDouble=cfg.Double;gesture.Guard=cfg.Guard&&cfg.Button==3;gesture.DoubleMs=Math.Min(500,Math.Max(250,(int)N.GetDoubleClickTime()));
-        if(source!=null){source.Button=cfg.Button;source.Key=CurrentKey;source.Passthrough=gestureApp!=null&&cfg.Button==3;source.Enabled=Online&&panel==null&&!output.Dirty;
+        if(source!=null){source.Button=cfg.Button;source.Key=CurrentKey;source.Protect=gesture.Guard;source.Hold=cfg.Hold;
+            source.GestureInput=gestureApp!=null&&cfg.Button==3;source.Enabled=Online&&panel==null&&!output.Dirty;
 #if LOCAL_PIPELINE
-        source.Passthrough=false;source.Enabled=false;
+        source.GestureInput=false;source.Enabled=false;
 #endif
 }SyncProbe();RefreshTray();}
     void Reset(string why,bool restore){if(resetting)return;resetting=true;
@@ -149,7 +150,7 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
         if(!gesture.Pending&&!matcher.Pending&&verify==null&&!testing&&!retrying&&panel==null&&
            !output.Dirty&&source.Captured==0&&source.Queue.IsEmpty){
             if(now>=nextTheme&&!locked&&!asleep){Look.Refresh();LoadArt();RefreshGestureApp();RefreshTray();}
-            else SyncPassthrough();
+            else SyncGestureInput();
         }
         if(output.Dirty&&!testing&&!retrying&&!gesture.Speaking&&now>=releaseRetry){releaseRetry=now+200;if(output.Release()){last="按键已释放";Apply();}}
         if(!gesture.Speaking&&!testing&&!retrying)source.Key=CurrentKey;
@@ -168,20 +169,22 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
             while((s=matcher.Next(now,gesture.Speaking))!=null){
                 if(s.Generation!=source.CurrentGeneration)continue;
                 if(s.Type==SignalType.Move){gesture.Move(s.Point);continue;}
+                if(s.Type==SignalType.DelayedDown){gesture.DelayedDown(s.At);continue;}
+                if(s.Type==SignalType.Injected){gesture.Injected();continue;}
                 if(s.Type==SignalType.Interfered||s.Type==SignalType.Ime){gesture.Interfere();continue;}
                 if(s.Device>0)m.Matched++;
                 if(s.Down){if(now-s.At>350||!probe.Matches(s.Target)||N.Busy(CurrentKey)){Reset("等待过久或焦点变化",false);break;}
                     double dpi=N.GetDpiForWindow(s.Target.Window);gesture.Down(s.At,s.Point,s.Device,s.Target,Math.Max(10,dpi/9.6),s.Passthrough);}
                 else{int id=gesture.Speaking?gesture.Device:s.Device;
-                    if(!gesture.Speaking&&id==0&&gesture.Device!=0){gesture.NoDouble();id=gesture.Device;}
+                    if(!gesture.Speaking&&(id==0||gesture.Device==0)){gesture.NoDouble();id=gesture.Device;}
                     // An active hold ends unconditionally. Release before any new probe.
-                    gesture.Up(s.At,s.Point,id,gesture.Speaking?null:probe.Current(s.Point,CurrentKey));}
+                    gesture.Up(s.At,s.Point,id,gesture.Speaking?null:probe.Current(s.Point,CurrentKey),s.PressedAt);}
             }
             Point pt;if((gesture.Pending||verify!=null)&&N.GetCursorPos(out pt)){
 #if LOCAL_PIPELINE
                 pt=center;
 #endif
-                if(gesture.Pending&&!matcher.Pending&&!gesture.Speaking){
+                if(gesture.Pending&&!matcher.Pending&&!gesture.Speaking&&!source.AwaitingRelease){
                     if(gesture.NeedsTarget(now)){
                         gesture.Tick(now,pt,probe.Current(pt,CurrentKey));
                         if(gesture.Speaking)RefreshTray();
@@ -250,10 +253,10 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
         bool down=output.Owned!=0;bool ok=output.Release();speakingWindow=speakingFocus=IntPtr.Zero;
         if(!ok){source.Enabled=false;releaseRetry=N.Now+100;last="释放被拒绝，错误 "+output.Error;if(panel!=null)panel.Recover("按键释放受阻");}
         else if(panel!=null){if(normal&&down&&panel.Ready){last="等待转写";panel.Finish();}else{last=down?"听写已中断":"尚未启动听写";panel.Recover(last);Apply();}}
-        else last=normal?(gesture.Guard?"已释放，已隔离长按与尾随点击":"已释放，长按未补点击"):"已取消";
+        else last=normal?(gesture.Guard?"已释放，中键长按保护已开启":"已释放，长按未补点击"):"已取消";
         RefreshTray();}
     public void Click(Stroke s){
-        if(s.Passthrough||(source!=null&&source.Passthrough&&m.RawOk)){last="原生点击已直通";return;}
+        if(s.Passthrough){last="原生点击已直通";return;}
         Point p;if(!Online||panel!=null||output.Dirty||source.Captured!=0||!N.GetCursorPos(out p))return;
 #if LOCAL_PIPELINE
         p=center;
@@ -271,8 +274,11 @@ internal sealed partial class Controller:ApplicationContext,IEffects {
     public void Return(Stroke s,long id,long at){if(!source.EventsOk||!m.RawOk||source.Captured!=0||s.Device==0||panel!=null)return;
         ticket=id;verify=s;verifyBy=at+175;pass=probe.Request();}
     void TryReturn(Point pt,long now){var s=verify;if(now>verifyBy||now-recentUp>300||source.Captured!=0||ticket!=gesture.Ticket||lastInput==0||Access.LastInput()!=lastInput){verify=null;return;}
-        if(probe.Latest.Pass<pass)return;verify=null;var t=probe.Current(pt,CurrentKey);
-        if(!cfg.Double||!MouseReady||!EventsReady||!t.Editor||!s.T.Same(t)||!s.Near(pt)||!probe.Matches(t)||N.Busy(CurrentKey)||probe.Composing(t.Focus)||N.Held(cfg.Button==3?4:cfg.Button+1))return;
+        if(probe.Latest.Pass<pass)return;verify=null;
+        // Current reads the live composition state again. Editor requires
+        // both the refreshed snapshot and this final read to be conclusive.
+        var t=probe.Current(pt,CurrentKey);
+        if(!cfg.Double||!MouseReady||!EventsReady||!t.Editor||!s.T.Same(t)||!s.Near(pt)||!probe.Matches(t)||N.Busy(CurrentKey)||N.Held(cfg.Button==3?4:cfg.Button+1))return;
 
 #if LOCAL_PIPELINE
         last=LocalEnter()?

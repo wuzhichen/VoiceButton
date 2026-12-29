@@ -20,8 +20,16 @@ internal static class Access {
     [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref Last info);
     [StructLayout(LayoutKind.Sequential)]struct Last {public uint size,time;}
     public static uint LastInput(){var info=new Last{size=8};return GetLastInputInfo(ref info)?info.time:0;}
-    public static bool Marked(IntPtr h){if(h==IntPtr.Zero)return false;var c=ImmGetContext(h);if(c==IntPtr.Zero)return false;
-        try{return ImmGetCompositionString(c,8,IntPtr.Zero,0)>0;}finally{ImmReleaseContext(h,c);}}
+    // GCS_COMPSTR with a null buffer asks for the byte count only. Negative
+    // results and an unavailable input context are not evidence of an empty range.
+    internal static bool? CompositionLength(int bytes){return bytes<0?(bool?)null:bytes>0;}
+    public static bool? Composition(IntPtr h){
+        if(h==IntPtr.Zero)return null;
+        var c=ImmGetContext(h);if(c==IntPtr.Zero)return null;
+        try{return CompositionLength(ImmGetCompositionString(c,8,IntPtr.Zero,0));}
+        finally{ImmReleaseContext(h,c);}
+    }
+    public static bool Marked(IntPtr h){return Composition(h)==true;}
     public static bool Ordinary(int pid){int rid;return Ordinary(pid,out rid);}
     public static bool Ordinary(int pid,out int rid){
         rid=-1;
@@ -156,7 +164,20 @@ internal sealed class Probe:IDisposable {
         if(Interlocked.CompareExchange(ref lastWake,now,prev)==prev)Request();
     }
     public void Ime(bool shown){Interlocked.Exchange(ref ime,shown?1:0);Interlocked.Exchange(ref lastIme,N.Now);Request();}
-    public bool Composing(IntPtr h){return (h==Practice&&PracticeIme)||Interlocked.CompareExchange(ref ime,0,0)!=0 || (Interlocked.Read(ref lastIme)>0&&N.Now-Interlocked.Read(ref lastIme)<200)||Access.Marked(h);}
+    bool? Composition(IntPtr h){
+        if(Interlocked.CompareExchange(ref ime,0,0)!=0 || (Interlocked.Read(ref lastIme)>0&&N.Now-Interlocked.Read(ref lastIme)<200))return true;
+        // Our own editor observes WM_IME_STARTCOMPOSITION/ENDCOMPOSITION.
+        bool local=h!=IntPtr.Zero&&h==Practice;
+        if(local&&PracticeIme)return true;
+        var marked=Access.Composition(h);
+        return local?marked==true:marked;
+    }
+    public bool Composing(IntPtr h){return Composition(h)==true;}
+    void CheckComposition(Target t){
+        var state=Composition(t.Focus);
+        t.Compose|=state==true;
+        t.UnknownComposition|=!state.HasValue;
+    }
     public void ClearIme(){Interlocked.Exchange(ref ime,0);}
     public Probe(){MarkActive();worker=new Thread(Run){IsBackground=true,Name="VoiceButton.Focus"};worker.SetApartmentState(ApartmentState.MTA);worker.Start();}
     public void Dispose(){quit=true;wake.Set();}
@@ -311,13 +332,13 @@ internal sealed class Probe:IDisposable {
         if(explorer&&!t.Edit){v.Why="资源管理器焦点不明，原样放行";return;}
         // Other non-editable locations use only the configured native IME shortcut.
         t.Voice=t.Edit||!explorer&&!local;
-        t.Compose=Composing(t.Focus);
+        CheckComposition(t);
         if(t.Revision!=Revision||!Matches(t)||!Rules.Fresh(N.Now,v.Start))return;
-        t.Valid=true;v.Why=embedded?(t.Shell?"WebView2 临时听写":"WebView2 仅语音"):t.Compose?"IME 组字中":t.Edit?(t.Selection?"选区存在或未知，禁用回车":"可编辑焦点"):"非编辑区域";
+        t.Valid=true;v.Why=embedded?(t.Shell?"WebView2 临时听写":"WebView2 仅语音"):t.Compose?"IME 组字中":t.Edit?(t.Selection?"选区存在或未知，禁用回车":t.UnknownComposition?"组字状态未知，禁用回车":"可编辑焦点"):"非编辑区域";
     }
     public bool Matches(Target t){int pid;return t!=null && t.Window!=IntPtr.Zero&&t.Window==N.GetForegroundWindow() && t.Layout==InputSource.Current(t.Window) && t.Revision==Revision && N.Focus(t.Window,out pid)==t.Focus&&pid==t.Pid;}
     public Target Current(Point pt,int key){var v=last;var f=v.T.Copy();if(!f.Valid||!Rules.Fresh(N.Now,v.Start)||!Matches(f))f.Valid=false;
         f.Hit=N.WindowFromPoint(pt);f.OverEditor=v.Rect.Contains(pt)&&N.GetAncestor(f.Hit,2)==f.Window;
-        f.Busy=N.Busy(key);f.Compose=f.Compose||Composing(f.Focus);return f;}
+        f.Busy=N.Busy(key);CheckComposition(f);return f;}
 }
 }

@@ -8,6 +8,182 @@ using System.Windows.Forms;
 using Role=System.Windows.Automation.ControlType;
 using Map=System.Collections.Generic.Dictionary<string,object>;
 namespace VoiceButton {
+// Test-only constructor. No window handle, hook, background thread or OS input.
+// Feed the production hook/Raw Input routing decisions, not pre-filtered clicks.
+internal sealed partial class MouseSource {
+    MouseSource(bool protect,bool valid){
+        stats=new Metrics{RawOk=true,HookOk=true};
+        cursor=()=>Point.Empty;
+        targetAt=(point,now)=>valid?new Target{Valid=true,Voice=true,Edit=true,Id="local",Layout=1,Selection=false,OverEditor=true}:null;
+        GestureInput=true;Protect=protect;Enabled=true;
+    }
+    bool HookEdge(bool down,long time){return RouteButton(down?0x207:0x208,3,Point.Empty,time);}
+    void RawEdge(bool down,long time,int device=5){
+        var r=new N.Raw{flags=(ushort)(down?0x10:0x20)};
+        r.h.device=(IntPtr)device;RouteRaw(r,time);
+    }
+    bool Feed(string order,bool down,long time){
+        bool blocked=true;
+        foreach(char c in order){
+            if(c=='H')blocked&=HookEdge(down,time);
+            else RawEdge(down,time);
+            time++;
+        }
+        return blocked;
+    }
+    Signal DrainEdges(Matcher match,long at,bool speaking){
+        Signal s;
+        while(Queue.TryDequeue(out s))match.Add(s);
+        var edge=match.Next(at,speaking);
+        return match.Pending?null:edge;
+    }
+    bool SinglePress(string first,string skip,int duration,int lag){
+        string next=first=="H"?"R":"H";
+        bool protectedEdges=true;
+        Action<string,bool,int> feed=(channel,down,at)=>{
+            if(skip==channel+(down?"+":"-"))return;
+            protectedEdges&=Feed(channel,down,at);
+        };
+        feed(first,true,0);
+        if(lag<duration)feed(next,true,lag);
+        feed(first,false,duration);
+        if(lag>=duration)feed(next,true,lag);
+        feed(next,false,lag+duration);
+        FinishPendingRelease();
+        Signal start=null,end=null;long holdFrom=-1;
+        foreach(var s in Queue){
+            if(s.Type==SignalType.Down){
+                if(start!=null)return false;
+                start=s;holdFrom=s.At;
+            }
+            if(s.Type==SignalType.DelayedDown)holdFrom=s.At;
+            if(s.Type==SignalType.Up){
+                if(end!=null||start==null)return false;
+                end=s;
+            }
+        }
+        if(!protectedEdges||Captured!=0||start==null||end==null||
+           start.Passthrough||end.Passthrough||end.PressedAt<0)return false;
+        // Without the first down the first observed interval may be shorter.
+        // A late channel must never inflate the duration of a short tap.
+        long observed=end.At-end.PressedAt;
+        bool missingStart=skip==first+"+";
+        return observed>=(missingStart?duration-lag:duration)&&observed<=duration&&
+            (observed>=Hold)==(duration>=Hold)&&(end.At-holdFrom>=Hold)==(duration>=Hold);
+    }
+    internal static void CheckRoutes(Action<string,bool> check){
+        string[] orders={"H","R","HR","RH"};
+        foreach(string down in orders)foreach(string up in orders){
+            using(var source=new MouseSource(true,true)){
+                var match=new Matcher();
+                bool protectedDown=source.Feed(down,true,100)&&source.Captured==1;
+                var start=source.DrainEdges(match,135,false);
+                bool live=source.middle.BlockInjected(true,320)&&source.middle.BlockInjected(false,321);
+                // The capture window can turn off new presses while we own the up.
+                source.Enabled=false;
+                bool protectedUp=source.Feed(up,false,400)&&source.Captured==0;
+                var end=source.DrainEdges(match,405,true);
+                bool tail=source.middle.BlockInjected(true,430)&&source.middle.BlockInjected(false,550);
+                check("protected hook/raw "+down+" -> "+up,protectedDown&&protectedUp&&live&&tail&&
+                    start!=null&&start.Type==SignalType.Down&&!start.Passthrough&&
+                    end!=null&&end.Type==SignalType.Up&&!end.Passthrough&&
+                    (down!="H"||start.Device==0)&&(up!="H"||end.Device==0));
+            }
+        }
+        using(var source=new MouseSource(false,true)){
+            bool delivered=!source.HookEdge(true,100);
+            source.RawEdge(true,102);
+            delivered&=!source.HookEdge(false,160);
+            source.RawEdge(false,162);
+            var edges=source.Queue.ToArray();
+            check("unprotected utility delivers native click without replay",delivered&&source.Captured==0&&
+                edges.Length==2&&edges[0].Passthrough&&edges[1].Passthrough);
+        }
+        using(var source=new MouseSource(true,false)){
+            bool delivered=!source.HookEdge(true,100);
+            source.RawEdge(true,104);
+            delivered&=!source.HookEdge(false,180);
+            check("unknown target still passes through",delivered&&source.Captured==0&&!source.middle.BlockInjected(true,190));
+        }
+        using(var source=new MouseSource(true,true)){
+            bool first=source.HookEdge(true,100)&&source.HookEdge(false,360);
+            bool late=source.HookEdge(true,459)&&source.HookEdge(false,510);
+            check("tail up blocked beyond the boundary without a second gesture",first&&late&&source.Queue.Count==2);
+        }
+        foreach(string first in new[]{"H","R"})foreach(string skip in new[]{"","H+","H-","R+","R-"}){
+            int passed=0;
+            foreach(int duration in new[]{20,55,120,500})for(int lag=0;lag<=120;lag++){
+                using(var source=new MouseSource(true,true)){
+                    if(source.SinglePress(first,skip,duration,lag))passed++;
+                }
+            }
+            check("one press with channel skew "+first+" first, skip "+skip+" "+passed+"/484",passed==484);
+        }
+        foreach(string order in new[]{"HR","RH","R","H"}){
+            using(var source=new MouseSource(true,true)){
+                source.Feed(order,true,100);
+                source.Reset();source.Protect=false;source.ResetCapture();
+                bool injected=source.InjectedMiddle(true,370)&&source.InjectedMiddle(false,380);
+                bool released=source.Feed(order,false,600);
+                check("own the up after reset or mode change "+order,source.Captured==0&&injected&&released&&
+                    source.InjectedMiddle(true,650)&&source.InjectedMiddle(false,710)&&!source.InjectedMiddle(true,720));
+            }
+        }
+        using(var source=new MouseSource(true,true)){
+            source.HookEdge(true,100);source.RawEdge(false,110,9);source.RawEdge(true,112);
+            source.FinishPendingRelease();source.RawEdge(false,300,9);
+            bool live=source.Captured==1;
+            source.RawEdge(false,600);
+            check("unrelated raw up cannot end hold before or after pairing",live&&source.Captured==0);
+        }
+        using(var source=new MouseSource(true,true)){
+            source.HookEdge(true,100);source.RawEdge(false,110);
+            bool waiting=source.Captured==1;
+            source.FinishPendingRelease();
+            var edges=source.Queue.ToArray();
+            check("unpaired release keeps original timestamp without guessing a device",waiting&&source.Captured==0&&
+                edges.Length==2&&edges[1].Device==0&&edges[1].At==110);
+        }
+        using(var source=new MouseSource(true,true)){
+            source.Feed("HR",true,100);source.Feed("HR",false,110);
+            source.RawEdge(true,135);
+            bool held=source.Captured==1;source.RawEdge(false,600);
+            check("a complete pair allows a new raw-only hold immediately",held&&source.Captured==0);
+        }
+        using(var source=new MouseSource(true,true)){
+            source.Feed("HR",true,100);source.Feed("HR",false,155);
+            bool blocked=source.InjectedMiddle(true,185);source.RawEdge(true,186);
+            blocked&=source.InjectedMiddle(false,190);source.RawEdge(false,191);
+            int starts=0;foreach(var e in source.Queue)if(e.Type==SignalType.Down)starts++;
+            check("same-device raw echo of tool injection cannot become tap two",blocked&&starts==1&&source.Captured==0);
+        }
+        foreach(int lag in new[]{10,35,60,120,179}){
+            using(var source=new MouseSource(true,true)){
+                source.HookEdge(true,100);source.RawEdge(false,100+lag,9);
+                bool provisional=source.AwaitingRelease;
+                source.RawEdge(true,101+lag);
+                source.FinishPendingRelease();
+                bool live=source.Captured==1&&!source.AwaitingRelease;
+                source.RawEdge(false,600);
+                check("late identity after unrelated up at "+lag,provisional&&live&&source.Captured==0);
+            }
+        }
+        foreach(string first in new[]{"H","R"}){
+            using(var source=new MouseSource(true,true)){
+                source.Feed(first,true,100);source.Feed(first,false,120);
+                bool blocked=source.Feed(first=="R"?"H":"R",true,369);
+                int starts=0;foreach(var e in source.Queue)if(e.Type==SignalType.Down)starts++;
+                check("orphaned second channel cannot arm voice after "+first,blocked&&starts==1&&source.Captured==0);
+            }
+        }
+        using(var source=new MouseSource(true,false)){
+            bool down=!source.HookEdge(true,100);
+            source.RawEdge(true,102);source.RawEdge(false,155);
+            bool up=!source.HookEdge(false,160);
+            check("declined down keeps its matching hook up after raw release",down&&up&&source.Captured==0);
+        }
+    }
+}
 // Isolate the production release path from mouse hooks, the desktop and personal settings.
 internal sealed partial class Controller {
     internal Controller(Capture local,Output simulated){
@@ -79,7 +255,78 @@ internal class Tests:IEffects {
                 !t.g.Pending&&t.pressed==0&&t.released==0&&t.pairs==0&&t.sink.Downs==0);
         }finally{t.sink.Dispose();}
     }
+    static void CheckMiddleProtection(){
+        foreach(bool utility in new[]{false,true}){
+            Check("guard takes priority over passthrough utility="+utility,
+                !MiddleProtection.UsePassthrough(utility,true,3)&&
+                MiddleProtection.UsePassthrough(utility,false,3)==utility&&
+                !MiddleProtection.UsePassthrough(utility,false,4));
+            foreach(int hold in Settings.Holds){
+                var guard=new MiddleProtection();
+                guard.Begin(500);
+                bool early=guard.BlockInjected(true,501)&&guard.BlockInjected(false,502);
+                bool live=guard.BlockInjected(true,500+hold)&&guard.BlockInjected(false,502+hold);
+                guard.End(1000,hold,utility);
+                bool tail=guard.BlockInjected(true,1030)&&guard.BlockInjected(false,1031);
+                bool straddle=guard.BlockInjected(true,1099)&&guard.BlockInjected(false,1120);
+                bool later=!guard.BlockInjected(true,1121)&&!guard.BlockInjected(false,1122);
+                Check("injected middle filtered until release + 100 ms utility="+utility+" hold="+hold,
+                    early&&live&&tail&&straddle&&later&&guard.InTail(1099)&&!guard.InTail(1100));
+                guard.Begin(2000);guard.End(2000+hold,hold,utility);
+                Check("tail expiry boundary utility="+utility+" hold="+hold,
+                    !guard.BlockInjected(true,2100+hold)&&!guard.BlockInjected(false,2101+hold));
+            }
+        }
+        var middle=new MiddleProtection();
+        bool outside=!middle.BlockInjected(true,1);
+        middle.Begin(2);
+        Check("pass an injected up whose down was already delivered",outside&&!middle.BlockInjected(false,3));
+        middle.Begin(4);middle.End(120,180,false);
+        Check("short standard click has no injected tail",!middle.BlockInjected(true,121)&&!middle.BlockInjected(false,122));
+        middle.Begin(150);middle.End(160,180,true);
+        Check("duplicate tool replay after short click blocked",!middle.InTail(175)&&middle.BlockInjected(true,175)&&middle.BlockInjected(false,176));
+        middle.Begin(300);
+        bool injected=middle.BlockInjected(true,310);middle.Cancel();middle.CancelledUp(320);
+        Check("reset completes swallowed pair and allows next click",
+            injected&&middle.BlockInjected(false,420)&&!middle.BlockInjected(true,421)&&!middle.BlockInjected(false,422));
+        foreach(bool raw in new[]{false,true}){
+            middle.Begin(500,raw);middle.End(520,180,true,raw);
+            Check("swallow only the missing channel of a completed tap "+raw,
+                !middle.LateDown(raw,521)&&middle.LateDown(!raw,725)&&!middle.LateDown(!raw,726));
+        }
+        middle.Begin(800,false,0xfffffff0);middle.End(840,180,true);
+        Check("late native down paired across boot clock rollover",middle.LateDown(true,1700,3));
+        middle.Begin(1800,true,150);middle.End(1820,180,true,true);
+        Check("unrelated later native stamp is not an echo",!middle.LateDown(false,2200,550));
+    }
     static void Extra(string dir){
+        MouseSource.CheckRoutes(Check);
+        CheckMiddleProtection();
+        Check("missing IME context or failed length query is unknown",Access.Composition(IntPtr.Zero)==null&&
+            Access.CompositionLength(-1)==null&&Access.CompositionLength(-2)==null&&
+            Access.CompositionLength(0)==false&&Access.CompositionLength(2)==true);
+        var unknownIme=new Tests();unknownIme.Start(new Map());
+        try{
+            unknownIme.f.UnknownComposition=true;
+            foreach(int ms in new[]{0,120}){
+                unknownIme.Advance(ms);unknownIme.g.Down(ms,unknownIme.p,1,unknownIme.f.Copy(),10);
+                unknownIme.Advance(ms+50);unknownIme.g.Up(ms+50,unknownIme.p,1,unknownIme.f.Copy());
+            }
+            unknownIme.Advance(600);unknownIme.g.Down(600,unknownIme.p,1,unknownIme.f.Copy(),10);
+            unknownIme.Advance(900);unknownIme.g.Up(900,unknownIme.p,1,unknownIme.f.Copy());
+            Check("unknown composition blocks Enter and preserves clicks and dictation",
+                unknownIme.pairs==0&&unknownIme.sink.Downs==2&&unknownIme.pressed==1&&unknownIme.released==1);
+        }finally{unknownIme.sink.Dispose();}
+        var duplicate=new Tests();duplicate.Start(new Map());
+        try{
+            duplicate.g.Down(0,duplicate.p,3,duplicate.f.Copy(),10);
+            duplicate.Advance(55);duplicate.g.Up(55,duplicate.p,3,duplicate.f.Copy());
+            duplicate.Advance(80);duplicate.g.Injected();
+            duplicate.Advance(190);duplicate.g.Down(190,duplicate.p,3,duplicate.f.Copy(),10);
+            duplicate.Advance(210);duplicate.g.Up(210,duplicate.p,3,duplicate.f.Copy());
+            duplicate.Advance(800);
+            Check("injection disarms a pending double beyond raw pairing timeout",duplicate.pairs==0&&!duplicate.g.Pending);
+        }finally{duplicate.sink.Dispose();}
         Check("x64 INPUT / RAWINPUT / header / mouse hook layout",N.Size==40&&Marshal.SizeOf(typeof(N.Raw))==48&&N.HeadSize==24&&Marshal.SizeOf(typeof(N.MouseLL))==32);
         using(var popup=new ContextMenuStrip{Font=new Font("Microsoft YaHei UI",9.5f)}){
             var row=new TrayRow("资源管理器空白区域听写并复制","\uE838","",true){Checked=true};
