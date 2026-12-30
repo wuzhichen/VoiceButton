@@ -1,4 +1,4 @@
-# Windows 1.1.0 · 构建与测试
+# Windows 1.1.1 · 构建与测试
 
 使用 Windows 10/11 x64、.NET Framework 4.8+ 和 PowerShell。构建脚本调用系统编译器，无需下载 NuGet 包。在仓库根目录运行：
 
@@ -6,7 +6,7 @@
 .\apps\windows\build.ps1 -Test -DesktopTest -Isolated
 ```
 
-`-Test` 运行共享手势场景和 Windows 专项检查。`-DesktopTest` 编译 Lab 和 Pipeline。运行 `.\apps\windows\Tests\Invoke-OfflineControls.ps1` 可在独立非输入桌面验证本地控件。见[组字状态与双击复核](UnknownComposition.md)、[开发版验证记录](GestureReliability.md)和 [1.1.0 发布记录](TestReport-1.1.0.md)。需要观察器时运行 `.\apps\windows\build.ps1 -Observer -Isolated`。
+`-Test` 运行共享手势场景和 Windows 专项检查。`-DesktopTest` 编译 Lab 和 Pipeline。运行 `.\apps\windows\Tests\Invoke-OfflineControls.ps1` 可在独立非输入桌面验证本地控件。见[组字状态与双击复核](UnknownComposition.md)、[开发版验证记录](GestureReliability.md)和 [1.1.1 发布记录](TestReport-1.1.1.md)。需要观察器时运行 `.\apps\windows\build.ps1 -Observer -Isolated`。
 
 `-Isolated` 将输出放在 `apps\windows\build\isolated`。如果该目录已被运行中的程序占用，使用独立源码目录构建。不要强制结束现有实例。
 

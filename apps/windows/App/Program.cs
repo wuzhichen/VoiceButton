@@ -12,7 +12,7 @@ using System.Windows.Forms;
 [assembly: AssemblyInformationalVersion(VoiceButton.Program.Version)]
 namespace VoiceButton {
 internal static class Program {
-    public const string Version="1.1.0";
+    public const string Version="1.1.1";
     [STAThread] static int Main(string[] args){
         bool first;using(var single=new Mutex(true,@"Local\VoiceButton.Win.Session.v1",out first)){
             using(var show=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\VoiceButton.Win.Show.v1")){
