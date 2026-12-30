@@ -1,13 +1,13 @@
 # VoiceButton 开发文档
 
-当前版本：[1.1.0](../releases/1.1.0.md)。两端从 `main` 获取源码，在各自系统的仓库根目录构建。使用方式见 [macOS](../apps/macos/Usage.md) 和 [Windows](../apps/windows/README.md)。
+当前版本为 [1.1.1](../releases/1.1.1.md)。两端从 `main` 获取源码，在各自系统的仓库根目录构建。使用方式见 [macOS](../apps/macos/Usage.md) 和 [Windows](../apps/windows/README.md)。
 
 ## 构建与验证
 
 | 平台 | 本机命令 | 验证与回退 |
 | :--- | :--- | :--- |
 | [macOS · Swift / AppKit](../apps/macos/README.md) | `bash apps/macos/test.sh` | [macOS 验证记录](macos/README.md) |
-| [Windows · C# / WinForms / Win32](windows/Development.md) | `.\apps\windows\build.ps1 -Test -DesktopTest -Isolated` | [中键双击验收](windows/MiddleDoubleReliability.md) · [1.1.0 发布记录](windows/TestReport-1.1.0.md) |
+| [Windows · C# / WinForms / Win32](windows/Development.md) | `.\apps\windows\build.ps1 -Test -DesktopTest -Isolated` | [中键双击验收](windows/MiddleDoubleReliability.md) · [1.1.1 发布记录](windows/TestReport-1.1.1.md) |
 
 两端均可使用 Node.js 18+ 运行以下检查，无需安装依赖：
 
