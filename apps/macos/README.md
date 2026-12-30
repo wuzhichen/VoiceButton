@@ -1,6 +1,6 @@
-# VoiceButton 1.1.0 · macOS
+# VoiceButton 1.1.1 · macOS
 
-Swift / AppKit，macOS 13+、Apple 芯片。请从仓库根目录开发，遵循 [协作规则](../../AGENTS.md)。[使用说明](Usage.md) · [验证报告](../../docs/macos/README.md) · [1.1.0 下载](../../releases/macos/1.1.0/VoiceButton-macOS-1.1.0-arm64.zip)。归档仅有本地 ad hoc 签名，未经 Apple 公证。不要并行启动两份应用。
+Swift / AppKit，macOS 13+、Apple 芯片。请从仓库根目录开发，遵循 [协作规则](../../AGENTS.md)。[使用说明](Usage.md) · [验证报告](../../docs/macos/README.md) · [1.1.1 下载](../../releases/macos/1.1.1/VoiceButton-macOS-1.1.1-arm64.zip)。归档仅有本地 ad hoc 签名，未经 Apple 公证。不要并行启动两份应用。
 
 ```sh
 # 安装 Xcode 命令行工具后，在仓库根执行
